@@ -15,9 +15,6 @@ function Notifications() {
 
   const fetchNotifications = useCallback(async () => {
     try {
-      setLoading(true);
-      setError("");
-
       const response = await apiFetch(NOTIFICATIONS_API);
       const data = await response.json();
 
@@ -42,7 +39,11 @@ function Notifications() {
   }, []);
 
   useEffect(() => {
-    fetchNotifications();
+    const timeoutId = window.setTimeout(() => {
+      fetchNotifications();
+    }, 0);
+
+    return () => window.clearTimeout(timeoutId);
   }, [fetchNotifications]);
 
   const markAsRead = async (notification) => {

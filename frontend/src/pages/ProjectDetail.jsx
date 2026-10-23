@@ -57,8 +57,6 @@ function ProjectDetail() {
   const [savingTask, setSavingTask] = useState(false);
   const [savingMember, setSavingMember] = useState(false);
 
-  const [activeTab, setActiveTab] = useState("tasks");
-
   const fetchProject = useCallback(async () => {
     const response = await apiFetch(getProjectUrl(id));
 
@@ -109,9 +107,6 @@ function ProjectDetail() {
   }, []);
 
   const loadProjectData = useCallback(async () => {
-    setLoading(true);
-    setError("");
-
     try {
       await Promise.all([fetchProject(), fetchTasks()]);
 
@@ -129,7 +124,11 @@ function ProjectDetail() {
   }, [fetchProject, fetchTasks, fetchMembers]);
 
   useEffect(() => {
-    loadProjectData();
+    const timeoutId = window.setTimeout(() => {
+      loadProjectData();
+    }, 0);
+
+    return () => window.clearTimeout(timeoutId);
   }, [loadProjectData]);
 
   // Automatically refresh tasks after importing a GitHub issue.

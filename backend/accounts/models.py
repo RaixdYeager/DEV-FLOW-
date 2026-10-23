@@ -24,6 +24,11 @@ class UserProfile(models.Model):
 
 
 class Project(models.Model):
+    id = models.UUIDField(
+        primary_key=True,
+        default=uuid.uuid4,
+        editable=False
+    )
     owner = models.ForeignKey(
         User,
         on_delete=models.CASCADE,
@@ -103,6 +108,11 @@ class TeamMember(models.Model):
 
 
 class Task(models.Model):
+    id = models.UUIDField(
+        primary_key=True,
+        default=uuid.uuid4,
+        editable=False
+    )
     STATUS_CHOICES = [
         ("todo", "To Do"),
         ("in_progress", "In Progress"),
@@ -162,6 +172,11 @@ class Task(models.Model):
 
 
 class Comment(models.Model):
+    id = models.UUIDField(
+        primary_key=True,
+        default=uuid.uuid4,
+        editable=False
+    )
     task = models.ForeignKey(
         Task,
         on_delete=models.CASCADE,

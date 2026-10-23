@@ -60,7 +60,7 @@ function ProjectEdit() {
     };
 
     fetchProject();
-  }, [id]);
+  }, [API_URL]);
 
   const handleSubmit = async (event) => {
     event.preventDefault();

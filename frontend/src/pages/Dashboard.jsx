@@ -7,6 +7,18 @@ import "./Dashboard.css";
 const PROJECTS_API_URL =
   "http://127.0.0.1:8000/api/accounts/projects/";
 
+const parseJsonResponse = async (response) => {
+  const contentType = response.headers.get("content-type") || "";
+
+  if (!contentType.includes("application/json")) {
+    throw new Error(
+      `Unexpected server response (${response.status}). Check that the backend is running and reachable.`
+    );
+  }
+
+  return response.json();
+};
+
 function Dashboard() {
   const [projects, setProjects] = useState([]);
   const [name, setName] = useState("");
@@ -19,11 +31,8 @@ function Dashboard() {
   // Fetch projects and their tasks
   const fetchProjects = async () => {
     try {
-      setLoading(true);
-      setError("");
-
       const response = await apiFetch(PROJECTS_API_URL);
-      const data = await response.json();
+      const data = await parseJsonResponse(response);
 
       if (!response.ok) {
         throw new Error(data.detail || "Failed to load projects.");
@@ -82,7 +91,11 @@ function Dashboard() {
   };
 
   useEffect(() => {
-    fetchProjects();
+    const timeoutId = window.setTimeout(() => {
+      fetchProjects();
+    }, 0);
+
+    return () => window.clearTimeout(timeoutId);
   }, []);
 
   // Create a project
@@ -107,7 +120,7 @@ function Dashboard() {
         }),
       });
 
-      const data = await response.json();
+      const data = await parseJsonResponse(response);
 
       if (!response.ok) {
         throw new Error(data.detail || "Failed to create project.");

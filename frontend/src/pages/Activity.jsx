@@ -13,9 +13,6 @@ function Activity() {
 
   const fetchActivities = useCallback(async () => {
     try {
-      setLoading(true);
-      setError("");
-
       const response = await apiFetch(ACTIVITY_API);
       const data = await response.json();
 
@@ -40,7 +37,11 @@ function Activity() {
   }, []);
 
   useEffect(() => {
-    fetchActivities();
+    const timeoutId = window.setTimeout(() => {
+      fetchActivities();
+    }, 0);
+
+    return () => window.clearTimeout(timeoutId);
   }, [fetchActivities]);
 
   const formatDate = (value) => {

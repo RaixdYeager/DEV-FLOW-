@@ -39,55 +39,55 @@ urlpatterns = [
     # Projects
     path("projects/", ProjectListCreateView.as_view(), name="project-list"),
     path(
-        "projects/<int:pk>/",
+        "projects/<uuid:pk>/",
         ProjectDetailView.as_view(),
         name="project-detail",
     ),
 
     # Project tasks
     path(
-        "projects/<int:project_id>/tasks/",
+        "projects/<uuid:project_id>/tasks/",
         TaskListCreateView.as_view(),
         name="project-task-list",
     ),
     path(
-        "projects/<int:project_id>/tasks/<int:pk>/",
+        "projects/<uuid:project_id>/tasks/<uuid:pk>/",
         TaskDetailView.as_view(),
         name="project-task-detail",
     ),
 
     # Comments
     path(
-        "projects/<int:project_id>/tasks/<int:task_id>/comments/",
+        "projects/<uuid:project_id>/tasks/<uuid:task_id>/comments/",
         CommentListCreateView.as_view(),
         name="comment-list",
     ),
     path(
-        "projects/<int:project_id>/tasks/<int:task_id>/comments/<int:pk>/",
+        "projects/<uuid:project_id>/tasks/<uuid:task_id>/comments/<uuid:pk>/",
         CommentDetailView.as_view(),
         name="comment-detail",
     ),
 
     # Team members
     path(
-        "projects/<int:project_id>/team-members/",
+        "projects/<uuid:project_id>/team-members/",
         TeamMemberListCreateView.as_view(),
         name="team-member-list",
     ),
     path(
-        "projects/<int:project_id>/team-members/<uuid:pk>/",
+        "projects/<uuid:project_id>/team-members/<uuid:pk>/",
         TeamMemberDetailView.as_view(),
         name="team-member-detail",
     ),
 
     # GitHub integration
     path(
-        "projects/<int:project_id>/github/",
+        "projects/<uuid:project_id>/github/",
         GitHubIntegrationView.as_view(),
         name="project-github",
     ),
     path(
-        "projects/<int:project_id>/github/issues/<int:issue_number>/import/",
+        "projects/<uuid:project_id>/github/issues/<int:issue_number>/import/",
         GitHubIssueImportView.as_view(),
         name="project-github-issue-import",
     ),

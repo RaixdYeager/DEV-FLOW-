@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import apiFetch from "../api";
 import "./TaskDetail.css";
@@ -11,7 +11,7 @@ function TaskDetail() {
 
   const [comments, setComments] = useState([]);
   const [commentText, setCommentText] = useState("");
-  const [commentLoading, setCommentLoading] = useState(false);
+  const [commentLoading, setCommentLoading] = useState(true);
   const [commentSubmitting, setCommentSubmitting] = useState(false);
   const [editingCommentId, setEditingCommentId] = useState(null);
   const [editingCommentText, setEditingCommentText] = useState("");
@@ -37,16 +37,8 @@ function TaskDetail() {
   const COMMENTS_API_URL =
     `http://127.0.0.1:8000/api/accounts/projects/${id}/tasks/${taskId}/comments/`;
 
-  useEffect(() => {
-    fetchTask();
-    fetchComments();
-  }, [id, taskId]);
-
-  const fetchTask = async () => {
+  const fetchTask = useCallback(async () => {
     try {
-      setLoading(true);
-      setError("");
-
       const response = await apiFetch(TASK_API_URL);
 
       const data = await response.json();
@@ -73,12 +65,10 @@ function TaskDetail() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [TASK_API_URL]);
 
-  const fetchComments = async () => {
+  const fetchComments = useCallback(async () => {
     try {
-      setCommentLoading(true);
-
       const response = await apiFetch(COMMENTS_API_URL);
 
       const data = await response.json();
@@ -101,7 +91,16 @@ function TaskDetail() {
     } finally {
       setCommentLoading(false);
     }
-  };
+  }, [COMMENTS_API_URL]);
+
+  useEffect(() => {
+    const timeoutId = window.setTimeout(() => {
+      fetchTask();
+      fetchComments();
+    }, 0);
+
+    return () => window.clearTimeout(timeoutId);
+  }, [fetchTask, fetchComments]);
 
   const handleLogout = () => {
     localStorage.removeItem("access_token");

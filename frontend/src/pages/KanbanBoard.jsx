@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { apiFetch } from "../api";
 import "./KanbanBoard.css";
@@ -62,19 +62,12 @@ function KanbanBoard() {
     due_date: "",
   });
 
-  useEffect(() => {
-    loadBoard();
-  }, [id]);
-
   // =========================
   // LOAD BOARD
   // =========================
 
-  async function loadBoard() {
+  const loadBoard = useCallback(async () => {
     try {
-      setLoading(true);
-      setError("");
-
       const projectResponse = await apiFetch(
         `http://127.0.0.1:8000/api/accounts/projects/${id}/`
       );
@@ -116,7 +109,15 @@ function KanbanBoard() {
     } finally {
       setLoading(false);
     }
-  }
+  }, [id]);
+
+  useEffect(() => {
+    const timeoutId = window.setTimeout(() => {
+      loadBoard();
+    }, 0);
+
+    return () => window.clearTimeout(timeoutId);
+  }, [loadBoard]);
 
   // =========================
   // FILTERED TASKS

@@ -19,14 +19,9 @@ function GitHubRepository({ projectId }) {
 
   const fetchRepository = useCallback(
     async (showLoader = true) => {
-      if (showLoader) {
-        setLoading(true);
-      } else {
+      if (!showLoader) {
         setRefreshing(true);
       }
-
-      setError("");
-      setNotice("");
 
       try {
         const response = await apiFetch(endpoint);
@@ -51,7 +46,11 @@ function GitHubRepository({ projectId }) {
   );
 
   useEffect(() => {
-    fetchRepository();
+    const timeoutId = window.setTimeout(() => {
+      fetchRepository();
+    }, 0);
+
+    return () => window.clearTimeout(timeoutId);
   }, [fetchRepository]);
 
   const connectRepository = async (event) => {
@@ -65,6 +64,7 @@ function GitHubRepository({ projectId }) {
     setConnecting(true);
     setError("");
     setNotice("");
+    setRefreshing(true);
 
     try {
       const response = await apiFetch(endpoint, {

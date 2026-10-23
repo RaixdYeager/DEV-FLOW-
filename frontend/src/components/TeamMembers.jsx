@@ -52,9 +52,6 @@ const TeamMembers = ({ projectId }) => {
         }
 
         try {
-            setLoading(true);
-            setError("");
-
             const response = await apiFetch(
                 `${API_BASE_URL}/accounts/projects/${projectId}/members/`,
             );
@@ -82,8 +79,6 @@ const TeamMembers = ({ projectId }) => {
 
     const fetchUsers = useCallback(async () => {
         try {
-            setUsersLoading(true);
-
             const response = await apiFetch(
                 `${API_BASE_URL}/accounts/users/`,
             );
@@ -110,11 +105,19 @@ const TeamMembers = ({ projectId }) => {
     }, []);
 
     useEffect(() => {
-        fetchMembers();
+        const timeoutId = window.setTimeout(() => {
+            fetchMembers();
+        }, 0);
+
+        return () => window.clearTimeout(timeoutId);
     }, [fetchMembers]);
 
     useEffect(() => {
-        fetchUsers();
+        const timeoutId = window.setTimeout(() => {
+            fetchUsers();
+        }, 0);
+
+        return () => window.clearTimeout(timeoutId);
     }, [fetchUsers]);
 
     const availableUsers = useMemo(() => {
