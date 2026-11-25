@@ -1,25 +1,14 @@
 import { Navigate, Outlet } from "react-router-dom";
-
-function isTokenValid(token) {
-  try {
-    const payload = JSON.parse(
-      atob(token.split(".")[1])
-    );
-
-    if (!payload.exp) {
-      return false;
-    }
-
-    return payload.exp * 1000 > Date.now();
-  } catch {
-    return false;
-  }
-}
+import { isTokenValid } from "../authUtils";
 
 function ProtectedRoute() {
   const accessToken = localStorage.getItem("access_token");
+  const refreshToken = localStorage.getItem("refresh_token");
 
-  if (!accessToken || !isTokenValid(accessToken)) {
+  const hasValidAccess = Boolean(accessToken && isTokenValid(accessToken));
+  const hasValidRefresh = Boolean(refreshToken && isTokenValid(refreshToken));
+
+  if (!hasValidAccess && !hasValidRefresh) {
     localStorage.removeItem("access_token");
     localStorage.removeItem("refresh_token");
 

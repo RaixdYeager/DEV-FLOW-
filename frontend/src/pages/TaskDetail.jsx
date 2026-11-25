@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import apiFetch from "../api";
+import { getUserIdFromToken } from "../authUtils";
+import ConfirmDialog from "../components/ConfirmDialog";
+import Navbar from "../components/Navbar";
 import "./TaskDetail.css";
 
 function TaskDetail() {
@@ -8,6 +11,8 @@ function TaskDetail() {
   const navigate = useNavigate();
 
   const [task, setTask] = useState(null);
+  const [project, setProject] = useState(null);
+  const [members, setMembers] = useState([]);
 
   const [comments, setComments] = useState([]);
   const [commentText, setCommentText] = useState("");
@@ -19,6 +24,7 @@ function TaskDetail() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [confirmState, setConfirmState] = useState(null);
 
   const [editing, setEditing] = useState(false);
 
@@ -27,15 +33,15 @@ function TaskDetail() {
   const [priority, setPriority] = useState("medium");
   const [status, setStatus] = useState("todo");
   const [dueDate, setDueDate] = useState("");
+  const [assignee, setAssignee] = useState("");
 
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
-  const TASK_API_URL =
-    `http://127.0.0.1:8000/api/accounts/projects/${id}/tasks/${taskId}/`;
-
-  const COMMENTS_API_URL =
-    `http://127.0.0.1:8000/api/accounts/projects/${id}/tasks/${taskId}/comments/`;
+  const PROJECT_API_URL = `/api/accounts/projects/${id}/`;
+  const MEMBERS_API_URL = `/api/accounts/projects/${id}/team-members/`;
+  const TASK_API_URL = `/api/accounts/projects/${id}/tasks/${taskId}/`;
+  const COMMENTS_API_URL = `/api/accounts/projects/${id}/tasks/${taskId}/comments/`;
 
   const fetchTask = useCallback(async () => {
     try {
@@ -56,6 +62,7 @@ function TaskDetail() {
       setPriority(data.priority || "medium");
       setStatus(data.status || "todo");
       setDueDate(data.due_date || "");
+      setAssignee(data.assignee ? String(data.assignee) : "");
     } catch (err) {
       console.error("Task fetch error:", err);
 
@@ -66,6 +73,33 @@ function TaskDetail() {
       setLoading(false);
     }
   }, [TASK_API_URL]);
+
+  const fetchProjectAndMembers = useCallback(async () => {
+    try {
+      const [projectResp, membersResp] = await Promise.all([
+        apiFetch(PROJECT_API_URL),
+        apiFetch(MEMBERS_API_URL),
+      ]);
+
+      if (projectResp.ok) {
+        const projectData = await projectResp.json();
+        setProject(projectData);
+      }
+
+      if (membersResp.ok) {
+        const membersData = await membersResp.json();
+        setMembers(
+          Array.isArray(membersData)
+            ? membersData
+            : Array.isArray(membersData.results)
+              ? membersData.results
+              : []
+        );
+      }
+    } catch (err) {
+      console.error("Project/members fetch error:", err);
+    }
+  }, [PROJECT_API_URL, MEMBERS_API_URL]);
 
   const fetchComments = useCallback(async () => {
     try {
@@ -96,18 +130,12 @@ function TaskDetail() {
   useEffect(() => {
     const timeoutId = window.setTimeout(() => {
       fetchTask();
+      fetchProjectAndMembers();
       fetchComments();
     }, 0);
 
     return () => window.clearTimeout(timeoutId);
-  }, [fetchTask, fetchComments]);
-
-  const handleLogout = () => {
-    localStorage.removeItem("access_token");
-    localStorage.removeItem("refresh_token");
-
-    window.location.href = "/login";
-  };
+  }, [fetchTask, fetchProjectAndMembers, fetchComments]);
 
   const handleEdit = () => {
     setError("");
@@ -121,6 +149,7 @@ function TaskDetail() {
     setPriority(task.priority || "medium");
     setStatus(task.status || "todo");
     setDueDate(task.due_date || "");
+    setAssignee(task.assignee ? String(task.assignee) : "");
 
     setError("");
     setSuccess("");
@@ -148,6 +177,7 @@ function TaskDetail() {
           priority,
           status,
           due_date: dueDate || null,
+          assignee: assignee ? Number(assignee) : null,
         }),
       });
 
@@ -155,7 +185,9 @@ function TaskDetail() {
 
       if (!response.ok) {
         throw new Error(
-          data.detail || "Unable to update task."
+          data.detail ||
+            data.assignee?.[0] ||
+            "Unable to update task."
         );
       }
 
@@ -166,6 +198,7 @@ function TaskDetail() {
       setPriority(data.priority || "medium");
       setStatus(data.status || "todo");
       setDueDate(data.due_date || "");
+      setAssignee(data.assignee ? String(data.assignee) : "");
 
       setEditing(false);
       setSuccess("Task updated successfully.");
@@ -181,14 +214,6 @@ function TaskDetail() {
   };
 
   const handleDelete = async () => {
-    const confirmed = window.confirm(
-      "Are you sure you want to delete this task?"
-    );
-
-    if (!confirmed) {
-      return;
-    }
-
     try {
       setDeleting(true);
       setError("");
@@ -214,6 +239,7 @@ function TaskDetail() {
       );
     } finally {
       setDeleting(false);
+      setConfirmState(null);
     }
   };
 
@@ -317,15 +343,8 @@ function TaskDetail() {
   };
 
   const handleDeleteComment = async (commentId) => {
-    const confirmed = window.confirm(
-      "Are you sure you want to delete this comment?"
-    );
-
-    if (!confirmed) {
-      return;
-    }
-
     try {
+      setDeleting(true);
       setError("");
 
       const response = await apiFetch(
@@ -354,6 +373,9 @@ function TaskDetail() {
       setError(
         err.message || "Failed to delete comment."
       );
+    } finally {
+      setDeleting(false);
+      setConfirmState(null);
     }
   };
 
@@ -482,6 +504,37 @@ function TaskDetail() {
     );
   };
 
+  const assignableUsers = (() => {
+    const byId = new Map();
+    if (project?.owner) {
+      byId.set(String(project.owner), {
+        id: project.owner,
+        username: project.owner_username || `User ${project.owner}`,
+      });
+    }
+    members.forEach((member) => {
+      const uid =
+        typeof member.user === "object" && member.user !== null
+          ? member.user.id
+          : member.user;
+      if (uid !== undefined && uid !== null) {
+        byId.set(String(uid), {
+          id: uid,
+          username:
+            member.username ||
+            member.user?.username ||
+            member.email ||
+            `User ${uid}`,
+        });
+      }
+    });
+    return Array.from(byId.values());
+  })();
+
+  const currentUserId = getUserIdFromToken(
+    localStorage.getItem("access_token")
+  );
+
   const deadlineInfo = task
     ? getDeadlineInfo(
         task.due_date,
@@ -528,47 +581,7 @@ function TaskDetail() {
 
   return (
     <div className="task-detail-page">
-      <header className="task-detail-navbar">
-        <div className="task-detail-navbar-inner">
-          <Link
-            to="/dashboard"
-            className="task-detail-logo"
-          >
-            Dev<span>Flow</span>
-          </Link>
-
-          <nav className="task-detail-nav">
-            <Link
-              to="/dashboard"
-              className="task-detail-nav-link"
-            >
-              Dashboard
-            </Link>
-
-            <Link
-              to={`/projects/${id}`}
-              className="task-detail-nav-link"
-            >
-              Project
-            </Link>
-
-            <Link
-              to={`/projects/${id}/board`}
-              className="task-detail-nav-link"
-            >
-              Kanban Board
-            </Link>
-
-            <button
-              type="button"
-              className="task-detail-logout-button"
-              onClick={handleLogout}
-            >
-              Logout
-            </button>
-          </nav>
-        </div>
-      </header>
+      <Navbar />
 
       <main className="task-detail-container">
         <div className="task-detail-breadcrumbs">
@@ -606,16 +619,25 @@ function TaskDetail() {
                   Edit Task
                 </button>
 
-                <button
-                  type="button"
-                  className="task-delete-button"
-                  onClick={handleDelete}
-                  disabled={deleting}
-                >
-                  {deleting
-                    ? "Deleting..."
-                    : "Delete Task"}
-                </button>
+                {project?.can_manage && (
+                  <button
+                    type="button"
+                    className="task-delete-button"
+                    onClick={() =>
+                      setConfirmState({
+                        type: "task",
+                        title: "Delete task",
+                        message: "Are you sure you want to delete this task?",
+                        confirmLabel: "Delete Task",
+                      })
+                    }
+                    disabled={deleting}
+                  >
+                    {deleting
+                      ? "Deleting..."
+                      : "Delete Task"}
+                  </button>
+                )}
               </>
             )}
           </div>
@@ -713,6 +735,10 @@ function TaskDetail() {
                     <option value="high">
                       High
                     </option>
+
+                    <option value="urgent">
+                      Urgent
+                    </option>
                   </select>
                 </div>
 
@@ -745,6 +771,30 @@ function TaskDetail() {
                     <option value="done">
                       Done
                     </option>
+                  </select>
+                </div>
+
+                <div className="task-form-group">
+                  <label htmlFor="task-assignee">
+                    Assignee
+                  </label>
+
+                  <select
+                    id="task-assignee"
+                    value={assignee}
+                    onChange={(event) =>
+                      setAssignee(event.target.value)
+                    }
+                  >
+                    <option value="">
+                      Unassigned
+                    </option>
+
+                    {assignableUsers.map((user) => (
+                      <option key={user.id} value={user.id}>
+                        {user.username}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
@@ -850,6 +900,16 @@ function TaskDetail() {
                     {formatPriority(
                       task.priority
                     )}
+                  </strong>
+                </div>
+
+                <div className="task-detail-status">
+                  <span className="task-detail-meta-label">
+                    ASSIGNEE
+                  </span>
+
+                  <strong>
+                    {task.assignee_username || "Unassigned"}
                   </strong>
                 </div>
 
@@ -967,27 +1027,41 @@ function TaskDetail() {
                             </div>
 
                             <div className="task-comment-actions">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleStartCommentEdit(
-                                    comment
-                                  )
-                                }
-                              >
-                                Edit
-                              </button>
+                              {currentUserId !== null &&
+                                String(comment.user) ===
+                                  String(currentUserId) && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleStartCommentEdit(
+                                        comment
+                                      )
+                                    }
+                                  >
+                                    Edit
+                                  </button>
+                                )}
 
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleDeleteComment(
-                                    comment.id
-                                  )
-                                }
-                              >
-                                Delete
-                              </button>
+                              {(project?.can_manage ||
+                                (currentUserId !== null &&
+                                  String(comment.user) ===
+                                    String(currentUserId))) && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setConfirmState({
+                                      type: "comment",
+                                      commentId: comment.id,
+                                      title: "Delete comment",
+                                      message:
+                                        "Are you sure you want to delete this comment?",
+                                      confirmLabel: "Delete",
+                                    })
+                                  }
+                                >
+                                  Delete
+                                </button>
+                              )}
                             </div>
                           </div>
 
@@ -1088,6 +1162,22 @@ function TaskDetail() {
           </>
         )}
       </main>
+
+      <ConfirmDialog
+        open={confirmState !== null}
+        title={confirmState?.title || "Confirm"}
+        message={confirmState?.message || ""}
+        confirmLabel={confirmState?.confirmLabel || "Delete"}
+        loading={deleting}
+        onCancel={() => setConfirmState(null)}
+        onConfirm={() => {
+          if (confirmState?.type === "task") {
+            handleDelete();
+          } else if (confirmState?.type === "comment") {
+            handleDeleteComment(confirmState.commentId);
+          }
+        }}
+      />
     </div>
   );
 }

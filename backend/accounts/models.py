@@ -18,6 +18,16 @@ class UserProfile(models.Model):
         blank=True,
         default=""
     )
+    github_username = models.CharField(
+        max_length=100,
+        blank=True,
+        default=""
+    )
+    github_token = models.CharField(
+        max_length=255,
+        blank=True,
+        default=""
+    )
 
     def __str__(self):
         return f"{self.user.username}'s Profile"
@@ -124,6 +134,7 @@ class Task(models.Model):
         ("low", "Low"),
         ("medium", "Medium"),
         ("high", "High"),
+        ("urgent", "Urgent"),
     ]
 
     project = models.ForeignKey(

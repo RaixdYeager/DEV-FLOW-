@@ -1,0 +1,12 @@
+Django==6.1.2
+djangorestframework==3.18.3
+djangorestframework_simplejwt==5.5.1
+django-cors-headers==4.9.0
+requests==2.34.2
+PyJWT==2.15.1
+asgiref==3.12.1
+certifi==2026.10.18
+charset-normalizer==3.5.2
+idna==3.20
+sqlparse==0.6.0
+urllib3==2.8.0

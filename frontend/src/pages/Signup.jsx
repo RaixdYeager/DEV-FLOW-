@@ -1,11 +1,13 @@
 
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { buildApiUrl } from "../api";
 
 function Signup() {
   const navigate = useNavigate();
 
   const [formData, setFormData] = useState({
+    username: "",
     name: "",
     email: "",
     password: "",
@@ -31,6 +33,11 @@ function Signup() {
 
     setError("");
 
+    if (!formData.username.trim()) {
+      setError("Please choose a username.");
+      return;
+    }
+
     if (formData.password !== formData.confirm_password) {
       setError("Passwords do not match.");
       return;
@@ -40,13 +47,18 @@ function Signup() {
 
     try {
       const response = await fetch(
-        "http://127.0.0.1:8000/api/accounts/signup/",
+        buildApiUrl("/api/accounts/signup/"),
         {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
           },
-          body: JSON.stringify(formData),
+          body: JSON.stringify({
+            username: formData.username.trim(),
+            name: formData.name.trim(),
+            email: formData.email.trim(),
+            password: formData.password,
+          }),
         }
       );
 
@@ -100,6 +112,20 @@ function Signup() {
             autoComplete="on"
           >
             <div className="form-group">
+              <label htmlFor="username">Username</label>
+              <input
+                id="username"
+                name="username"
+                type="text"
+                placeholder="Choose a username (e.g. alexdev)"
+                value={formData.username}
+                onChange={handleChange}
+                autoComplete="username"
+                required
+              />
+            </div>
+
+            <div className="form-group">
               <label htmlFor="name">Full name</label>
               <input
                 id="name"
@@ -109,7 +135,6 @@ function Signup() {
                 value={formData.name}
                 onChange={handleChange}
                 autoComplete="name"
-                required
               />
             </div>
 

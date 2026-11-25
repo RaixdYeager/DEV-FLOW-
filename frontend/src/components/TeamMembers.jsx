@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import apiFetch from "../api";
+import ConfirmDialog from "./ConfirmDialog";
 import "./TeamMembers.css";
 
-const API_BASE_URL = "http://127.0.0.1:8000/api";
+const API_BASE_URL = "/api";
 
 const ROLE_OPTIONS = [
     { value: "member", label: "Member" },
@@ -31,7 +32,12 @@ const getInitials = (username = "") => {
     return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
 };
 
-const TeamMembers = ({ projectId }) => {
+const TeamMembers = ({
+    projectId,
+    projectOwnerId = null,
+    canManage = false,
+    onMembersChange = null,
+}) => {
     const [members, setMembers] = useState([]);
     const [users, setUsers] = useState([]);
 
@@ -41,7 +47,9 @@ const TeamMembers = ({ projectId }) => {
     const [loading, setLoading] = useState(true);
     const [usersLoading, setUsersLoading] = useState(true);
     const [adding, setAdding] = useState(false);
+    const [updatingId, setUpdatingId] = useState(null);
     const [removingId, setRemovingId] = useState(null);
+    const [confirmRemoveId, setConfirmRemoveId] = useState(null);
 
     const [error, setError] = useState("");
     const [success, setSuccess] = useState("");
@@ -53,7 +61,7 @@ const TeamMembers = ({ projectId }) => {
 
         try {
             const response = await apiFetch(
-                `${API_BASE_URL}/accounts/projects/${projectId}/members/`,
+                `${API_BASE_URL}/accounts/projects/${projectId}/team-members/`,
             );
 
             if (!response.ok) {
@@ -67,17 +75,26 @@ const TeamMembers = ({ projectId }) => {
             }
 
             const data = await response.json();
+            const list = Array.isArray(data) ? data : [];
 
-            setMembers(Array.isArray(data) ? data : []);
+            setMembers(list);
+            if (typeof onMembersChange === "function") {
+                onMembersChange(list);
+            }
         } catch (err) {
             console.error("Error fetching team members:", err);
             setError(err.message || "Failed to load team members.");
         } finally {
             setLoading(false);
         }
-    }, [projectId]);
+    }, [projectId, onMembersChange]);
 
     const fetchUsers = useCallback(async () => {
+        if (!canManage) {
+            setUsersLoading(false);
+            return;
+        }
+
         try {
             const response = await apiFetch(
                 `${API_BASE_URL}/accounts/users/`,
@@ -102,7 +119,7 @@ const TeamMembers = ({ projectId }) => {
         } finally {
             setUsersLoading(false);
         }
-    }, []);
+    }, [canManage]);
 
     useEffect(() => {
         const timeoutId = window.setTimeout(() => {
@@ -151,7 +168,7 @@ const TeamMembers = ({ projectId }) => {
             setSuccess("");
 
             const response = await apiFetch(
-                `${API_BASE_URL}/accounts/projects/${projectId}/members/`,
+                `${API_BASE_URL}/accounts/projects/${projectId}/team-members/`,
                 {
                     method: "POST",
                     body: JSON.stringify({
@@ -187,22 +204,49 @@ const TeamMembers = ({ projectId }) => {
         }
     };
 
-    const handleRemoveMember = async (memberId) => {
-        const shouldRemove = window.confirm(
-            "Are you sure you want to remove this team member?",
-        );
+    const handleRoleChange = async (memberId, nextRole) => {
+        try {
+            setUpdatingId(memberId);
+            setError("");
+            setSuccess("");
 
-        if (!shouldRemove) {
-            return;
+            const response = await apiFetch(
+                `${API_BASE_URL}/accounts/projects/${projectId}/team-members/${memberId}/`,
+                {
+                    method: "PATCH",
+                    body: JSON.stringify({ role: nextRole }),
+                },
+            );
+
+            const data = await response.json().catch(() => ({}));
+
+            if (!response.ok) {
+                throw new Error(
+                    data.detail ||
+                        data.error ||
+                        data.role?.[0] ||
+                        "Failed to update member role.",
+                );
+            }
+
+            setSuccess("Team member role updated.");
+            await fetchMembers();
+        } catch (err) {
+            console.error("Error updating member role:", err);
+            setError(err.message || "Failed to update member role.");
+        } finally {
+            setUpdatingId(null);
         }
+    };
 
+    const handleRemoveMember = async (memberId) => {
         try {
             setRemovingId(memberId);
             setError("");
             setSuccess("");
 
             const response = await apiFetch(
-                `${API_BASE_URL}/accounts/projects/${projectId}/members/${memberId}/`,
+                `${API_BASE_URL}/accounts/projects/${projectId}/team-members/${memberId}/`,
                 {
                     method: "DELETE",
                 },
@@ -226,6 +270,7 @@ const TeamMembers = ({ projectId }) => {
             setError(err.message || "Failed to remove team member.");
         } finally {
             setRemovingId(null);
+            setConfirmRemoveId(null);
         }
     };
 
@@ -270,90 +315,92 @@ const TeamMembers = ({ projectId }) => {
                 </div>
             )}
 
-            <div className="team-members-add-card">
-                <div className="team-members-add-heading">
-                    <div>
-                        <h3>Add Team Member</h3>
-                        <p>
-                            Add an existing DevFlow user to this project.
-                        </p>
-                    </div>
-                </div>
-
-                <form
-                    className="team-members-add-form"
-                    onSubmit={handleAddMember}
-                >
-                    <div className="team-members-field">
-                        <label htmlFor="team-member-user">
-                            User
-                        </label>
-
-                        <select
-                            id="team-member-user"
-                            value={selectedUser}
-                            onChange={(event) =>
-                                setSelectedUser(event.target.value)
-                            }
-                            disabled={adding || usersLoading}
-                        >
-                            <option value="">
-                                {usersLoading
-                                    ? "Loading users..."
-                                    : availableUsers.length === 0
-                                      ? "No users available"
-                                      : "Select a user"}
-                            </option>
-
-                            {availableUsers.map((user) => (
-                                <option key={user.id} value={user.id}>
-                                    {user.username}
-                                    {user.email
-                                        ? ` — ${user.email}`
-                                        : ""}
-                                </option>
-                            ))}
-                        </select>
+            {canManage && (
+                <div className="team-members-add-card">
+                    <div className="team-members-add-heading">
+                        <div>
+                            <h3>Add Team Member</h3>
+                            <p>
+                                Add an existing DevFlow user to this project.
+                            </p>
+                        </div>
                     </div>
 
-                    <div className="team-members-field">
-                        <label htmlFor="team-member-role">
-                            Role
-                        </label>
-
-                        <select
-                            id="team-member-role"
-                            value={selectedRole}
-                            onChange={(event) =>
-                                setSelectedRole(event.target.value)
-                            }
-                            disabled={adding}
-                        >
-                            {ROLE_OPTIONS.map((role) => (
-                                <option
-                                    key={role.value}
-                                    value={role.value}
-                                >
-                                    {role.label}
-                                </option>
-                            ))}
-                        </select>
-                    </div>
-
-                    <button
-                        type="submit"
-                        className="team-members-add-button"
-                        disabled={
-                            adding ||
-                            usersLoading ||
-                            availableUsers.length === 0 ||
-                            !selectedUser
-                        }
+                    <form
+                        className="team-members-add-form"
+                        onSubmit={handleAddMember}
                     >
-                        {adding ? "Adding..." : "Add Member"}
-                    </button>
-                </form>
-            </div>
+                        <div className="team-members-field">
+                            <label htmlFor="team-member-user">
+                                User
+                            </label>
+
+                            <select
+                                id="team-member-user"
+                                value={selectedUser}
+                                onChange={(event) =>
+                                    setSelectedUser(event.target.value)
+                                }
+                                disabled={adding || usersLoading}
+                            >
+                                <option value="">
+                                    {usersLoading
+                                        ? "Loading users..."
+                                        : availableUsers.length === 0
+                                          ? "No users available"
+                                          : "Select a user"}
+                                </option>
+
+                                {availableUsers.map((user) => (
+                                    <option key={user.id} value={user.id}>
+                                        {user.username}
+                                        {user.email
+                                            ? ` — ${user.email}`
+                                            : ""}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+
+                        <div className="team-members-field">
+                            <label htmlFor="team-member-role">
+                                Role
+                            </label>
+
+                            <select
+                                id="team-member-role"
+                                value={selectedRole}
+                                onChange={(event) =>
+                                    setSelectedRole(event.target.value)
+                                }
+                                disabled={adding}
+                            >
+                                {ROLE_OPTIONS.map((role) => (
+                                    <option
+                                        key={role.value}
+                                        value={role.value}
+                                    >
+                                        {role.label}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+
+                        <button
+                            type="submit"
+                            className="team-members-add-button"
+                            disabled={
+                                adding ||
+                                usersLoading ||
+                                availableUsers.length === 0 ||
+                                !selectedUser
+                            }
+                        >
+                            {adding ? "Adding..." : "Add Member"}
+                        </button>
+                    </form>
+                </div>
+            )}
 
             <div className="team-members-list-card">
                 <div className="team-members-list-header">
@@ -397,6 +444,10 @@ const TeamMembers = ({ projectId }) => {
                                 member.user_username ||
                                 "Unknown User";
 
+                            const isOwner =
+                                projectOwnerId !== null &&
+                                String(member.user) === String(projectOwnerId);
+
                             return (
                                 <article
                                     className="team-member-card"
@@ -408,7 +459,14 @@ const TeamMembers = ({ projectId }) => {
                                         </div>
 
                                         <div className="team-member-info">
-                                            <h4>{username}</h4>
+                                            <h4>
+                                                {username}
+                                                {isOwner && (
+                                                    <span className="team-member-owner-tag">
+                                                        Owner
+                                                    </span>
+                                                )}
+                                            </h4>
 
                                             {member.email && (
                                                 <p>{member.email}</p>
@@ -417,26 +475,56 @@ const TeamMembers = ({ projectId }) => {
                                     </div>
 
                                     <div className="team-member-bottom">
-                                        <span
-                                            className={`team-member-role role-${member.role || "member"}`}
-                                        >
-                                            {getRoleLabel(member.role)}
-                                        </span>
+                                        {canManage && !isOwner ? (
+                                            <select
+                                                className="team-member-role-select"
+                                                aria-label={`Role for ${username}`}
+                                                value={member.role || "member"}
+                                                disabled={
+                                                    updatingId === member.id ||
+                                                    removingId === member.id
+                                                }
+                                                onChange={(event) =>
+                                                    handleRoleChange(
+                                                        member.id,
+                                                        event.target.value,
+                                                    )
+                                                }
+                                            >
+                                                {ROLE_OPTIONS.map((role) => (
+                                                    <option
+                                                        key={role.value}
+                                                        value={role.value}
+                                                    >
+                                                        {role.label}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        ) : (
+                                            <span
+                                                className={`team-member-role role-${member.role || "member"}`}
+                                            >
+                                                {getRoleLabel(member.role)}
+                                            </span>
+                                        )}
 
-                                        <button
-                                            type="button"
-                                            className="team-member-remove"
-                                            onClick={() =>
-                                                handleRemoveMember(member.id)
-                                            }
-                                            disabled={
-                                                removingId === member.id
-                                            }
-                                        >
-                                            {removingId === member.id
-                                                ? "Removing..."
-                                                : "Remove"}
-                                        </button>
+                                        {canManage && !isOwner && (
+                                            <button
+                                                type="button"
+                                                className="team-member-remove"
+                                                onClick={() =>
+                                                    setConfirmRemoveId(member.id)
+                                                }
+                                                disabled={
+                                                    removingId === member.id ||
+                                                    updatingId === member.id
+                                                }
+                                            >
+                                                {removingId === member.id
+                                                    ? "Removing..."
+                                                    : "Remove"}
+                                            </button>
+                                        )}
                                     </div>
                                 </article>
                             );
@@ -444,6 +532,16 @@ const TeamMembers = ({ projectId }) => {
                     </div>
                 )}
             </div>
+
+            <ConfirmDialog
+                open={confirmRemoveId !== null}
+                title="Remove team member"
+                message="Are you sure you want to remove this team member from the project?"
+                confirmLabel="Remove"
+                loading={removingId !== null}
+                onCancel={() => setConfirmRemoveId(null)}
+                onConfirm={() => handleRemoveMember(confirmRemoveId)}
+            />
         </section>
     );
 };

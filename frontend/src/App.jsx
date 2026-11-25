@@ -1,5 +1,5 @@
 
-import { Routes, Route } from "react-router-dom";
+import { Navigate, Routes, Route } from "react-router-dom";
 import "./App.css";
 
 import LandingPage from "./components/LandingPage";
@@ -53,6 +53,9 @@ function App() {
           element={<Activity />}
         />
       </Route>
+
+      {/* Fallback */}
+      <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );
 }

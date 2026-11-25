@@ -2,15 +2,18 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import apiFetch from "../api";
+import ConfirmDialog from "../components/ConfirmDialog";
 import GitHubRepository from "../components/GitHubRepository";
+import Navbar from "../components/Navbar";
+import TeamMembers from "../components/TeamMembers";
 import "./ProjectDetail.css";
 
 const API_URL = "/api/accounts";
 
 const getProjectUrl = (id) => `${API_URL}/projects/${id}/`;
 const getTasksUrl = (id) => `${API_URL}/projects/${id}/tasks/`;
-const getMembersUrl = (id) => `${API_URL}/projects/${id}/members/`;
-const USERS_URL = `${API_URL}/users/`;
+const getMembersUrl = (id) => `${API_URL}/projects/${id}/team-members/`;
+
 
 function getArray(data, ...keys) {
   if (Array.isArray(data)) return data;
@@ -29,7 +32,6 @@ function ProjectDetail() {
   const [project, setProject] = useState(null);
   const [tasks, setTasks] = useState([]);
   const [members, setMembers] = useState([]);
-  const [users, setUsers] = useState([]);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -39,23 +41,23 @@ function ProjectDetail() {
   const [projectForm, setProjectForm] = useState({
     name: "",
     description: "",
+    deadline: "",
   });
 
   const [newTask, setNewTask] = useState({
     title: "",
     description: "",
     priority: "medium",
+    due_date: "",
+    assignee: "",
   });
 
-  const [selectedUser, setSelectedUser] = useState("");
-  const [memberRole, setMemberRole] = useState("member");
-
   const [showTaskForm, setShowTaskForm] = useState(false);
-  const [showMemberForm, setShowMemberForm] = useState(false);
 
   const [savingProject, setSavingProject] = useState(false);
   const [savingTask, setSavingTask] = useState(false);
-  const [savingMember, setSavingMember] = useState(false);
+  const [confirmState, setConfirmState] = useState(null);
+  const [confirmLoading, setConfirmLoading] = useState(false);
 
   const fetchProject = useCallback(async () => {
     const response = await apiFetch(getProjectUrl(id));
@@ -70,6 +72,7 @@ function ProjectDetail() {
     setProjectForm({
       name: data.name || "",
       description: data.description || "",
+      deadline: data.deadline || "",
     });
   }, [id]);
 
@@ -94,17 +97,6 @@ function ProjectDetail() {
     const data = await response.json();
     setMembers(getArray(data, "results", "members"));
   }, [id]);
-
-  const fetchUsers = useCallback(async () => {
-    const response = await apiFetch(USERS_URL);
-
-    if (!response.ok) {
-      throw new Error("Failed to load available users.");
-    }
-
-    const data = await response.json();
-    setUsers(getArray(data, "results", "users"));
-  }, []);
 
   const loadProjectData = useCallback(async () => {
     try {
@@ -180,7 +172,11 @@ function ProjectDetail() {
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify(projectForm),
+        body: JSON.stringify({
+          name: projectForm.name.trim(),
+          description: projectForm.description.trim(),
+          deadline: projectForm.deadline || null,
+        }),
       });
 
       if (!response.ok) {
@@ -195,6 +191,7 @@ function ProjectDetail() {
       setProjectForm({
         name: data.name || "",
         description: data.description || "",
+        deadline: data.deadline || "",
       });
 
       setEditingProject(false);
@@ -207,13 +204,8 @@ function ProjectDetail() {
   };
 
   const handleDeleteProject = async () => {
-    const confirmed = window.confirm(
-      "Are you sure you want to delete this project? This action cannot be undone."
-    );
-
-    if (!confirmed) return;
-
     setError("");
+    setConfirmLoading(true);
 
     try {
       const response = await apiFetch(getProjectUrl(id), {
@@ -221,12 +213,16 @@ function ProjectDetail() {
       });
 
       if (!response.ok) {
-        throw new Error("Failed to delete project.");
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.detail || "Failed to delete project.");
       }
 
       navigate("/dashboard");
     } catch (err) {
       setError(err.message || "Failed to delete project.");
+    } finally {
+      setConfirmLoading(false);
+      setConfirmState(null);
     }
   };
 
@@ -258,15 +254,21 @@ function ProjectDetail() {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          ...newTask,
           title: newTask.title.trim(),
+          description: newTask.description.trim(),
+          priority: newTask.priority,
+          due_date: newTask.due_date || null,
+          assignee: newTask.assignee ? Number(newTask.assignee) : null,
         }),
       });
 
       if (!response.ok) {
         const data = await response.json().catch(() => ({}));
         throw new Error(
-          data.detail || data.message || "Failed to create task."
+          data.detail ||
+            data.message ||
+            data.assignee?.[0] ||
+            "Failed to create task."
         );
       }
 
@@ -277,6 +279,8 @@ function ProjectDetail() {
         title: "",
         description: "",
         priority: "medium",
+        due_date: "",
+        assignee: "",
       });
       setShowTaskForm(false);
       setSuccess("Task created successfully.");
@@ -329,13 +333,8 @@ function ProjectDetail() {
   };
 
   const handleDeleteTask = async (taskId) => {
-    const confirmed = window.confirm(
-      "Are you sure you want to delete this task?"
-    );
-
-    if (!confirmed) return;
-
     setError("");
+    setConfirmLoading(true);
 
     try {
       const response = await apiFetch(
@@ -346,7 +345,8 @@ function ProjectDetail() {
       );
 
       if (!response.ok) {
-        throw new Error("Failed to delete task.");
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.detail || "Failed to delete task.");
       }
 
       setTasks((previous) =>
@@ -356,93 +356,9 @@ function ProjectDetail() {
       setSuccess("Task deleted successfully.");
     } catch (err) {
       setError(err.message || "Failed to delete task.");
-    }
-  };
-
-  const handleOpenMemberForm = async () => {
-    setError("");
-    setShowMemberForm(true);
-
-    try {
-      await fetchUsers();
-      await fetchMembers();
-    } catch (err) {
-      setError(err.message || "Failed to load team information.");
-    }
-  };
-
-  const handleAddMember = async (event) => {
-    event.preventDefault();
-    setError("");
-    setSuccess("");
-
-    if (!selectedUser) {
-      setError("Please select a user.");
-      return;
-    }
-
-    setSavingMember(true);
-
-    try {
-      const response = await apiFetch(getMembersUrl(id), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          user: Number(selectedUser),
-          role: memberRole,
-        }),
-      });
-
-      if (!response.ok) {
-        const data = await response.json().catch(() => ({}));
-        throw new Error(
-          data.detail || data.message || "Failed to add team member."
-        );
-      }
-
-      await fetchMembers();
-
-      setSelectedUser("");
-      setMemberRole("member");
-      setShowMemberForm(false);
-      setSuccess("Team member added successfully.");
-    } catch (err) {
-      setError(err.message || "Failed to add team member.");
     } finally {
-      setSavingMember(false);
-    }
-  };
-
-  const handleRemoveMember = async (memberId) => {
-    const confirmed = window.confirm(
-      "Are you sure you want to remove this team member?"
-    );
-
-    if (!confirmed) return;
-
-    setError("");
-
-    try {
-      const response = await apiFetch(
-        `${getMembersUrl(id)}${memberId}/`,
-        {
-          method: "DELETE",
-        }
-      );
-
-      if (!response.ok) {
-        throw new Error("Failed to remove team member.");
-      }
-
-      setMembers((previous) =>
-        previous.filter((member) => member.id !== memberId)
-      );
-
-      setSuccess("Team member removed successfully.");
-    } catch (err) {
-      setError(err.message || "Failed to remove team member.");
+      setConfirmLoading(false);
+      setConfirmState(null);
     }
   };
 
@@ -464,7 +380,36 @@ function ProjectDetail() {
     ["done", "completed", "complete"].includes(getStatus(task))
   );
 
-  const getMemberUser = (member) => member.user || member;
+  const getMemberUserId = (member) =>
+    typeof member.user === "object" && member.user !== null
+      ? member.user.id
+      : member.user;
+
+  const getMemberUsername = (member) =>
+    member.username ||
+    member.user?.username ||
+    member.email ||
+    `User ${getMemberUserId(member) ?? member.id}`;
+
+  const assignableUsers = (() => {
+    const byId = new Map();
+    if (project?.owner) {
+      byId.set(String(project.owner), {
+        id: project.owner,
+        username: project.owner_username || `User ${project.owner}`,
+      });
+    }
+    members.forEach((member) => {
+      const uid = getMemberUserId(member);
+      if (uid !== undefined && uid !== null) {
+        byId.set(String(uid), {
+          id: uid,
+          username: getMemberUsername(member),
+        });
+      }
+    });
+    return Array.from(byId.values());
+  })();
 
   if (loading) {
     return (
@@ -484,8 +429,10 @@ function ProjectDetail() {
   }
 
   return (
-    <div className="project-detail">
-      <div className="project-detail-header">
+    <>
+      <Navbar />
+      <div className="project-detail">
+        <div className="project-detail-header">
         <div>
           <Link to="/dashboard" className="back-link">
             &larr; Back to Dashboard
@@ -496,21 +443,42 @@ function ProjectDetail() {
           <p>
             {project.description || "No project description available."}
           </p>
+
+          {project.deadline && (
+            <p className="project-deadline-meta">
+              Deadline: {project.deadline}
+            </p>
+          )}
         </div>
 
         <div className="project-actions">
-          <button
-            type="button"
-            onClick={() =>
-              setEditingProject((previous) => !previous)
-            }
-          >
-            {editingProject ? "Cancel Edit" : "Edit Project"}
-          </button>
+          {project.can_manage && (
+            <button
+              type="button"
+              onClick={() =>
+                setEditingProject((previous) => !previous)
+              }
+            >
+              {editingProject ? "Cancel Edit" : "Edit Project"}
+            </button>
+          )}
 
-          <button type="button" onClick={handleDeleteProject}>
-            Delete Project
-          </button>
+          {project.current_user_role === "owner" && (
+            <button
+              type="button"
+              onClick={() =>
+                setConfirmState({
+                  type: "project",
+                  title: "Delete project",
+                  message:
+                    "Are you sure you want to delete this project? This action cannot be undone.",
+                  confirmLabel: "Delete Project",
+                })
+              }
+            >
+              Delete Project
+            </button>
+          )}
         </div>
       </div>
 
@@ -551,6 +519,15 @@ function ProjectDetail() {
             rows={4}
           />
 
+          <label htmlFor="project-deadline">Deadline</label>
+          <input
+            id="project-deadline"
+            name="deadline"
+            type="date"
+            value={projectForm.deadline}
+            onChange={handleProjectFormChange}
+          />
+
           <button type="submit" disabled={savingProject}>
             {savingProject ? "Saving..." : "Save Changes"}
           </button>
@@ -583,108 +560,18 @@ function ProjectDetail() {
         <h2>GitHub Integration</h2>
         <p>Connect your code repository to this project.</p>
 
-        <GitHubRepository projectId={id} />
+        <GitHubRepository
+          projectId={id}
+          canManage={Boolean(project.can_manage)}
+        />
       </section>
 
-      <section className="team-members-section">
-        <div className="section-header">
-          <h2>Team Members ({members.length})</h2>
-
-          <button
-            type="button"
-            onClick={
-              showMemberForm
-                ? () => setShowMemberForm(false)
-                : handleOpenMemberForm
-            }
-          >
-            {showMemberForm ? "Cancel" : "Add Member"}
-          </button>
-        </div>
-
-        {showMemberForm && (
-          <form
-            onSubmit={handleAddMember}
-            className="member-form"
-          >
-            <label htmlFor="team-user">Select User</label>
-
-            <select
-              id="team-user"
-              value={selectedUser}
-              onChange={(event) => setSelectedUser(event.target.value)}
-              required
-            >
-              <option value="">Choose a user</option>
-
-              {users
-                .filter(
-                  (user) =>
-                    !members.some(
-                      (member) =>
-                        String(getMemberUser(member).id) ===
-                        String(user.id)
-                    )
-                )
-                .map((user) => (
-                  <option key={user.id} value={user.id}>
-                    {user.username ||
-                      user.email ||
-                      `User ${user.id}`}
-                  </option>
-                ))}
-            </select>
-
-            <label htmlFor="member-role">Role</label>
-
-            <select
-              id="member-role"
-              value={memberRole}
-              onChange={(event) => setMemberRole(event.target.value)}
-            >
-              <option value="member">Member</option>
-              <option value="admin">Admin</option>
-            </select>
-
-            <button type="submit" disabled={savingMember}>
-              {savingMember ? "Adding..." : "Add to Project"}
-            </button>
-          </form>
-        )}
-
-        {members.length === 0 ? (
-          <p>No team members have been added yet.</p>
-        ) : (
-          <div className="team-members-list">
-            {members.map((member) => {
-              const user = getMemberUser(member);
-
-              return (
-                <div className="team-member-card" key={member.id}>
-                  <div>
-                    <h3>
-                      {user.username ||
-                        user.email ||
-                        `User ${user.id ?? member.id}`}
-                    </h3>
-
-                    {user.email && <p>{user.email}</p>}
-
-                    <span>{member.role || "member"}</span>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => handleRemoveMember(member.id)}
-                  >
-                    Remove
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
+      <TeamMembers
+        projectId={id}
+        projectOwnerId={project.owner}
+        canManage={Boolean(project.can_manage)}
+        onMembersChange={setMembers}
+      />
 
       <section className="project-tasks-section">
         <div className="section-header">
@@ -747,6 +634,32 @@ function ProjectDetail() {
               <option value="urgent">Urgent</option>
             </select>
 
+            <label htmlFor="task-assignee">Assignee</label>
+
+            <select
+              id="task-assignee"
+              name="assignee"
+              value={newTask.assignee}
+              onChange={handleTaskFormChange}
+            >
+              <option value="">Unassigned</option>
+              {assignableUsers.map((user) => (
+                <option key={user.id} value={user.id}>
+                  {user.username}
+                </option>
+              ))}
+            </select>
+
+            <label htmlFor="task-due-date">Due Date</label>
+
+            <input
+              id="task-due-date"
+              name="due_date"
+              type="date"
+              value={newTask.due_date}
+              onChange={handleTaskFormChange}
+            />
+
             <button type="submit" disabled={savingTask}>
               {savingTask ? "Creating..." : "Create Task"}
             </button>
@@ -774,6 +687,14 @@ function ProjectDetail() {
                 </p>
 
                 <div className="task-card-meta">
+                  <span>
+                    Assignee: {task.assignee_username || "Unassigned"}
+                  </span>
+
+                  <span>
+                    Due: {task.due_date || "None"}
+                  </span>
+
                   <label htmlFor={`status-${task.id}`}>
                     Status
                   </label>
@@ -787,6 +708,7 @@ function ProjectDetail() {
                   >
                     <option value="todo">To Do</option>
                     <option value="in_progress">In Progress</option>
+                    <option value="testing">Testing</option>
                     <option value="done">Done</option>
                   </select>
                 </div>
@@ -796,19 +718,46 @@ function ProjectDetail() {
                     View Details
                   </Link>
 
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteTask(task.id)}
-                  >
-                    Delete Task
-                  </button>
+                  {project.can_manage && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfirmState({
+                          type: "task",
+                          taskId: task.id,
+                          title: "Delete task",
+                          message: `Are you sure you want to delete "${task.title}"?`,
+                          confirmLabel: "Delete Task",
+                        })
+                      }
+                    >
+                      Delete Task
+                    </button>
+                  )}
                 </div>
               </article>
             ))}
           </div>
         )}
       </section>
-    </div>
+      </div>
+
+      <ConfirmDialog
+        open={confirmState !== null}
+        title={confirmState?.title || "Confirm"}
+        message={confirmState?.message || ""}
+        confirmLabel={confirmState?.confirmLabel || "Delete"}
+        loading={confirmLoading}
+        onCancel={() => setConfirmState(null)}
+        onConfirm={() => {
+          if (confirmState?.type === "project") {
+            handleDeleteProject();
+          } else if (confirmState?.type === "task") {
+            handleDeleteTask(confirmState.taskId);
+          }
+        }}
+      />
+    </>
   );
 }
 

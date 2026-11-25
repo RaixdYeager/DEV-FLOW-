@@ -1,7 +1,7 @@
 
 import { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
 import apiFetch from "../api";
+import Navbar from "../components/Navbar";
 import "./Notifications.css";
 
 const NOTIFICATIONS_API = "/api/accounts/notifications/";
@@ -46,8 +46,8 @@ function Notifications() {
     return () => window.clearTimeout(timeoutId);
   }, [fetchNotifications]);
 
-  const markAsRead = async (notification) => {
-    if (notification.is_read) return;
+  const toggleRead = async (notification) => {
+    const nextRead = !notification.is_read;
 
     try {
       setUpdatingId(notification.id);
@@ -57,7 +57,7 @@ function Notifications() {
         `${NOTIFICATIONS_API}${notification.id}/`,
         {
           method: "PATCH",
-          body: JSON.stringify({ is_read: true }),
+          body: JSON.stringify({ is_read: nextRead }),
         }
       );
 
@@ -65,14 +65,14 @@ function Notifications() {
 
       if (!response.ok) {
         throw new Error(
-          data.detail || data.error || "Could not mark as read."
+          data.detail || data.error || "Could not update notification."
         );
       }
 
       setNotifications((current) =>
         current.map((item) =>
           item.id === notification.id
-            ? { ...item, is_read: true }
+            ? { ...item, is_read: Boolean(data.is_read) }
             : item
         )
       );
@@ -84,10 +84,30 @@ function Notifications() {
   };
 
   const markAllAsRead = async () => {
-    const unread = notifications.filter((item) => !item.is_read);
+    try {
+      setUpdatingId("all");
+      setError("");
 
-    for (const notification of unread) {
-      await markAsRead(notification);
+      const response = await apiFetch(
+        `${NOTIFICATIONS_API}mark-all-read/`,
+        { method: "POST" }
+      );
+
+      const data = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        throw new Error(
+          data.detail || data.error || "Could not mark all as read."
+        );
+      }
+
+      setNotifications((current) =>
+        current.map((item) => ({ ...item, is_read: true }))
+      );
+    } catch (err) {
+      setError(err.message || "Could not mark all as read.");
+    } finally {
+      setUpdatingId(null);
     }
   };
 
@@ -118,26 +138,7 @@ function Notifications() {
 
   return (
     <div className="notifications-page">
-      <header className="notifications-navbar">
-        <div className="notifications-navbar-inner">
-          <Link to="/dashboard" className="notifications-logo">
-            Dev<span>Flow</span>
-          </Link>
-
-          <nav className="notifications-nav">
-            <Link to="/dashboard">Dashboard</Link>
-            <Link to="/notifications" className="active">
-              Notifications
-              {unreadCount > 0 && (
-                <span className="notification-nav-count">
-                  {unreadCount}
-                </span>
-              )}
-            </Link>
-            <Link to="/activity">Activity</Link>
-          </nav>
-        </div>
-      </header>
+      <Navbar unreadCount={unreadCount} />
 
       <main className="notifications-content">
         <section className="notifications-heading">
@@ -240,18 +241,18 @@ function Notifications() {
                     </time>
                   </div>
 
-                  {!notification.is_read && (
-                    <button
-                      type="button"
-                      className="mark-read-button"
-                      disabled={updatingId === notification.id}
-                      onClick={() => markAsRead(notification)}
-                    >
-                      {updatingId === notification.id
-                        ? "Saving..."
+                  <button
+                    type="button"
+                    className="mark-read-button"
+                    disabled={updatingId === notification.id || updatingId === "all"}
+                    onClick={() => toggleRead(notification)}
+                  >
+                    {updatingId === notification.id
+                      ? "Saving..."
+                      : notification.is_read
+                        ? "Mark unread"
                         : "Mark read"}
-                    </button>
-                  )}
+                  </button>
                 </article>
               ))}
             </div>

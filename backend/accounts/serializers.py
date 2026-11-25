@@ -24,10 +24,18 @@ class UserSerializer(serializers.ModelSerializer):
 
 
 class ProjectSerializer(serializers.ModelSerializer):
+    owner_username = serializers.SerializerMethodField()
+    current_user_role = serializers.SerializerMethodField()
+    can_manage = serializers.SerializerMethodField()
+
     class Meta:
         model = Project
         fields = [
             "id",
+            "owner",
+            "owner_username",
+            "current_user_role",
+            "can_manage",
             "name",
             "description",
             "deadline",
@@ -37,12 +45,36 @@ class ProjectSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = [
             "id",
+            "owner",
+            "owner_username",
+            "current_user_role",
+            "can_manage",
             "created_at",
             "updated_at",
         ]
 
+    def get_owner_username(self, obj):
+        return obj.owner.username if obj.owner else None
+
+    def get_current_user_role(self, obj):
+        request = self.context.get("request")
+        if not request or not request.user or not request.user.is_authenticated:
+            return None
+        if obj.owner_id == request.user.id:
+            return "owner"
+        return (
+            TeamMember.objects.filter(project=obj, user=request.user)
+            .values_list("role", flat=True)
+            .first()
+        )
+
+    def get_can_manage(self, obj):
+        return self.get_current_user_role(obj) in {"owner", "manager"}
+
 
 class TaskSerializer(serializers.ModelSerializer):
+    assignee_username = serializers.SerializerMethodField()
+
     class Meta:
         model = Task
         fields = [
@@ -53,15 +85,21 @@ class TaskSerializer(serializers.ModelSerializer):
             "status",
             "priority",
             "due_date",
+            "assignee",
+            "assignee_username",
             "created_at",
             "updated_at",
         ]
         read_only_fields = [
             "id",
             "project",
+            "assignee_username",
             "created_at",
             "updated_at",
         ]
+
+    def get_assignee_username(self, obj):
+        return obj.assignee.username if obj.assignee else None
 
 
 class CommentSerializer(serializers.ModelSerializer):
@@ -116,11 +154,11 @@ class TeamMemberSerializer(serializers.ModelSerializer):
         read_only_fields = [
             "id",
             "project",
-            "user",
             "username",
             "email",
             "added_at",
         ]
+
 
 
 class NotificationSerializer(serializers.ModelSerializer):
@@ -146,6 +184,7 @@ class ActivityLogSerializer(serializers.ModelSerializer):
         source="user.username",
         read_only=True,
     )
+    project_name = serializers.SerializerMethodField()
 
     class Meta:
         model = ActivityLog
@@ -154,6 +193,7 @@ class ActivityLogSerializer(serializers.ModelSerializer):
             "user",
             "username",
             "project",
+            "project_name",
             "action",
             "description",
             "created_at",
@@ -163,5 +203,9 @@ class ActivityLogSerializer(serializers.ModelSerializer):
             "user",
             "username",
             "project",
+            "project_name",
             "created_at",
         ]
+
+    def get_project_name(self, obj):
+        return obj.project.name if obj.project else None

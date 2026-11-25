@@ -1,7 +1,19 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 """Django's command-line utility for administrative tasks."""
 import os
 import sys
+from pathlib import Path
+
+# Auto-switch to virtualenv python if Django is not in current environment
+try:
+    import django
+except ImportError:
+    base_dir = Path(__file__).resolve().parent
+    venv_py = base_dir / "venv" / "bin" / "python"
+    if not venv_py.exists():
+        venv_py = base_dir.parent / ".venv" / "bin" / "python"
+    if venv_py.exists() and sys.executable != str(venv_py.resolve()):
+        os.execv(str(venv_py), [str(venv_py)] + sys.argv)
 
 
 def main():
@@ -20,3 +32,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+

@@ -2,10 +2,27 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import apiFetch from "../api";
+import Navbar from "../components/Navbar";
 import "./Dashboard.css";
 
-const PROJECTS_API_URL =
-  "http://127.0.0.1:8000/api/accounts/projects/";
+const PROJECTS_API_URL = "/api/accounts/projects/";
+const DASHBOARD_STATS_URL = "/api/accounts/dashboard/stats/";
+
+const EMPTY_STATS = {
+  total_projects: 0,
+  total_tasks: 0,
+  completed_tasks: 0,
+  pending_tasks: 0,
+  in_progress_tasks: 0,
+  testing_tasks: 0,
+  todo_tasks: 0,
+  overdue_tasks: 0,
+  assigned_to_me: 0,
+  assigned_pending: 0,
+  project_progress: [],
+  my_tasks: [],
+  recent_activities: [],
+};
 
 const parseJsonResponse = async (response) => {
   const contentType = response.headers.get("content-type") || "";
@@ -21,6 +38,8 @@ const parseJsonResponse = async (response) => {
 
 function Dashboard() {
   const [projects, setProjects] = useState([]);
+  const [stats, setStats] = useState(EMPTY_STATS);
+  const [unreadCount, setUnreadCount] = useState(0);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [deadline, setDeadline] = useState("");
@@ -28,13 +47,17 @@ function Dashboard() {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
 
-  // Fetch projects and their tasks
+  // Fetch projects and aggregated dashboard stats in 2 requests (no N+1)
   const fetchProjects = async () => {
     try {
-      const response = await apiFetch(PROJECTS_API_URL);
-      const data = await parseJsonResponse(response);
+      const [projectsResponse, statsResponse] = await Promise.all([
+        apiFetch(PROJECTS_API_URL),
+        apiFetch(DASHBOARD_STATS_URL),
+      ]);
 
-      if (!response.ok) {
+      const data = await parseJsonResponse(projectsResponse);
+
+      if (!projectsResponse.ok) {
         throw new Error(data.detail || "Failed to load projects.");
       }
 
@@ -44,44 +67,26 @@ function Dashboard() {
           ? data.results
           : [];
 
-      const projectsWithTasks = await Promise.all(
-        projectList.map(async (project) => {
-          try {
-            const taskResponse = await apiFetch(
-              `${PROJECTS_API_URL}${project.id}/tasks/`
-            );
+      let nextStats = EMPTY_STATS;
+      if (statsResponse.ok) {
+        const statsData = await statsResponse.json();
+        nextStats = { ...EMPTY_STATS, ...statsData };
+      }
+      setStats(nextStats);
 
-            if (!taskResponse.ok) {
-              return { ...project, tasks: [] };
-            }
-
-            const taskData = await taskResponse.json();
-
-            let tasks = [];
-
-            if (Array.isArray(taskData)) {
-              tasks = taskData;
-            } else if (Array.isArray(taskData.results)) {
-              tasks = taskData.results;
-            } else if (Array.isArray(taskData.tasks)) {
-              tasks = taskData.tasks;
-            } else if (Array.isArray(taskData.data)) {
-              tasks = taskData.data;
-            }
-
-            return { ...project, tasks };
-          } catch (taskError) {
-            console.error(
-              `Task fetch error for project ${project.id}:`,
-              taskError
-            );
-
-            return { ...project, tasks: [] };
-          }
-        })
+      const progressById = new Map(
+        (nextStats.project_progress || []).map((item) => [
+          String(item.id),
+          item,
+        ])
       );
 
-      setProjects(projectsWithTasks);
+      const enrichedProjects = projectList.map((project) => ({
+        ...project,
+        stats: progressById.get(String(project.id)) || null,
+      }));
+
+      setProjects(enrichedProjects);
     } catch (err) {
       console.error("Project fetch error:", err);
       setError(err.message || "Unable to connect to the server.");
@@ -93,6 +98,14 @@ function Dashboard() {
   useEffect(() => {
     const timeoutId = window.setTimeout(() => {
       fetchProjects();
+      apiFetch("/api/accounts/notifications/unread-count/")
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data && typeof data.unread_count === "number") {
+            setUnreadCount(data.unread_count);
+          }
+        })
+        .catch(() => {});
     }, 0);
 
     return () => window.clearTimeout(timeoutId);
@@ -126,10 +139,27 @@ function Dashboard() {
         throw new Error(data.detail || "Failed to create project.");
       }
 
+      const newProjectStats = {
+        id: String(data.id),
+        name: data.name,
+        total_tasks: 0,
+        completed_tasks: 0,
+        in_progress_tasks: 0,
+        testing_tasks: 0,
+        todo_tasks: 0,
+        overdue_tasks: 0,
+        progress: 0,
+      };
+
       setProjects((currentProjects) => [
-        { ...data, tasks: [] },
+        { ...data, stats: newProjectStats },
         ...currentProjects,
       ]);
+      setStats((current) => ({
+        ...current,
+        total_projects: current.total_projects + 1,
+        project_progress: [newProjectStats, ...(current.project_progress || [])],
+      }));
 
       setName("");
       setDescription("");
@@ -161,117 +191,77 @@ function Dashboard() {
     });
   };
 
-  // Calculate project task statistics
+  // Read per-project task statistics from backend stats payload
   const getProjectStats = (project) => {
-    const tasks = Array.isArray(project.tasks)
-      ? project.tasks
-      : [];
-
-    const total = tasks.length;
-
-    const completed = tasks.filter(
-      (task) => task.status === "done"
-    ).length;
-
-    const inProgress = tasks.filter(
-      (task) => task.status === "in_progress"
-    ).length;
-
-    const testing = tasks.filter(
-      (task) => task.status === "testing"
-    ).length;
-
-    const backlog = tasks.filter(
-      (task) => task.status === "todo"
-    ).length;
-
-    const progress =
-      total === 0
-        ? 0
-        : Math.round((completed / total) * 100);
+    const pStats = project.stats;
+    if (!pStats) {
+      return {
+        total: 0,
+        completed: 0,
+        inProgress: 0,
+        testing: 0,
+        backlog: 0,
+        progress: 0,
+      };
+    }
 
     return {
-      total,
-      completed,
-      inProgress,
-      testing,
-      backlog,
-      progress,
+      total: pStats.total_tasks ?? 0,
+      completed: pStats.completed_tasks ?? 0,
+      inProgress: pStats.in_progress_tasks ?? 0,
+      testing: pStats.testing_tasks ?? 0,
+      backlog: pStats.todo_tasks ?? 0,
+      progress: pStats.progress ?? 0,
     };
   };
 
-  // Calculate dashboard totals
-  const dashboardStats = projects.reduce(
-    (stats, project) => {
-      const projectStats = getProjectStats(project);
-
-      return {
-        totalTasks: stats.totalTasks + projectStats.total,
-        completed: stats.completed + projectStats.completed,
-        inProgress: stats.inProgress + projectStats.inProgress,
-        testing: stats.testing + projectStats.testing,
-      };
+  const totalTasksForChart = stats.total_tasks || 0;
+  const statusBreakdown = [
+    {
+      key: "done",
+      label: "Completed",
+      count: stats.completed_tasks,
+      pct:
+        totalTasksForChart === 0
+          ? 0
+          : Math.round((stats.completed_tasks / totalTasksForChart) * 100),
+      colorClass: "bar-done",
     },
     {
-      totalTasks: 0,
-      completed: 0,
-      inProgress: 0,
-      testing: 0,
-    }
-  );
-
-  // Logout
-  const handleLogout = () => {
-    localStorage.removeItem("access_token");
-    localStorage.removeItem("refresh_token");
-    window.location.href = "/login";
-  };
+      key: "in_progress",
+      label: "In Progress",
+      count: stats.in_progress_tasks,
+      pct:
+        totalTasksForChart === 0
+          ? 0
+          : Math.round((stats.in_progress_tasks / totalTasksForChart) * 100),
+      colorClass: "bar-progress",
+    },
+    {
+      key: "testing",
+      label: "Testing",
+      count: stats.testing_tasks,
+      pct:
+        totalTasksForChart === 0
+          ? 0
+          : Math.round((stats.testing_tasks / totalTasksForChart) * 100),
+      colorClass: "bar-testing",
+    },
+    {
+      key: "todo",
+      label: "To Do",
+      count: stats.todo_tasks,
+      pct:
+        totalTasksForChart === 0
+          ? 0
+          : Math.round((stats.todo_tasks / totalTasksForChart) * 100),
+      colorClass: "bar-todo",
+    },
+  ];
 
   return (
     <div className="dashboard-page">
-      {/* Navbar */}
-      <header className="dashboard-navbar">
-        <div className="dashboard-navbar-inner">
-          <Link to="/" className="dashboard-logo">
-            Dev<span>Flow</span>
-          </Link>
-
-          <nav className="dashboard-nav">
-            <Link
-              to="/dashboard"
-              className="dashboard-nav-link active"
-            >
-              Dashboard
-            </Link>
-
-            <Link
-              to="/notifications"
-              className="dashboard-nav-link"
-            >
-              Notifications
-            </Link>
-
-            <Link
-              to="/activity"
-              className="dashboard-nav-link"
-            >
-              Activity
-            </Link>
-
-            <Link to="/" className="dashboard-nav-link">
-              Home
-            </Link>
-
-            <button
-              type="button"
-              className="dashboard-logout-button"
-              onClick={handleLogout}
-            >
-              Logout
-            </button>
-          </nav>
-        </div>
-      </header>
+      <Navbar unreadCount={unreadCount} />
 
       <main className="dashboard-content">
         {/* Hero */}
@@ -319,12 +309,12 @@ function Dashboard() {
         )}
 
         {/* Dashboard statistics */}
-        <section className="dashboard-stats">
+        <section className="dashboard-stats dashboard-stats-six">
           <div className="dashboard-stat-card">
             <div className="dashboard-stat-icon">P</div>
             <div>
               <span>Total Projects</span>
-              <strong>{projects.length}</strong>
+              <strong>{stats.total_projects || projects.length}</strong>
             </div>
           </div>
 
@@ -332,7 +322,7 @@ function Dashboard() {
             <div className="dashboard-stat-icon">T</div>
             <div>
               <span>Total Tasks</span>
-              <strong>{dashboardStats.totalTasks}</strong>
+              <strong>{stats.total_tasks}</strong>
             </div>
           </div>
 
@@ -340,24 +330,155 @@ function Dashboard() {
             <div className="dashboard-stat-icon">✓</div>
             <div>
               <span>Completed</span>
-              <strong>{dashboardStats.completed}</strong>
+              <strong>{stats.completed_tasks}</strong>
             </div>
           </div>
 
           <div className="dashboard-stat-card">
-            <div className="dashboard-stat-icon">→</div>
+            <div className="dashboard-stat-icon">◷</div>
             <div>
-              <span>In Progress</span>
-              <strong>{dashboardStats.inProgress}</strong>
+              <span>Pending</span>
+              <strong>{stats.pending_tasks}</strong>
             </div>
           </div>
 
           <div className="dashboard-stat-card">
-            <div className="dashboard-stat-icon">QA</div>
+            <div className="dashboard-stat-icon stat-warn">!</div>
             <div>
-              <span>Testing</span>
-              <strong>{dashboardStats.testing}</strong>
+              <span>Overdue</span>
+              <strong>{stats.overdue_tasks}</strong>
             </div>
+          </div>
+
+          <div className="dashboard-stat-card">
+            <div className="dashboard-stat-icon">@</div>
+            <div>
+              <span>Assigned to Me</span>
+              <strong>{stats.assigned_to_me}</strong>
+            </div>
+          </div>
+        </section>
+
+        {/* Analytics & Insights */}
+        <section className="dashboard-analytics-grid">
+          <div className="dashboard-analytics-card">
+            <div className="analytics-card-header">
+              <div>
+                <span className="section-label">ANALYTICS</span>
+                <h3>Task Status Distribution</h3>
+              </div>
+              <span className="analytics-muted">
+                {stats.total_tasks} total
+              </span>
+            </div>
+
+            <div
+              className="analytics-stacked-bar"
+              role="img"
+              aria-label="Task status distribution bar"
+            >
+              {totalTasksForChart === 0 ? (
+                <div className="analytics-stacked-empty" />
+              ) : (
+                statusBreakdown.map((item) =>
+                  item.count > 0 ? (
+                    <div
+                      key={item.key}
+                      className={`analytics-stacked-segment ${item.colorClass}`}
+                      style={{
+                        width: `${(item.count / totalTasksForChart) * 100}%`,
+                      }}
+                      title={`${item.label}: ${item.count} (${item.pct}%)`}
+                    />
+                  ) : null
+                )
+              )}
+            </div>
+
+            <div className="analytics-legend-list">
+              {statusBreakdown.map((item) => (
+                <div className="analytics-legend-row" key={item.key}>
+                  <div className="analytics-legend-label">
+                    <span className={`analytics-dot ${item.colorClass}`} />
+                    <span>{item.label}</span>
+                  </div>
+                  <div className="analytics-legend-values">
+                    <strong>{item.count}</strong>
+                    <span>{item.pct}%</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="dashboard-analytics-card">
+            <div className="analytics-card-header">
+              <div>
+                <span className="section-label">MY WORK</span>
+                <h3>Assigned to Me</h3>
+              </div>
+              <span className="analytics-muted">
+                {stats.assigned_pending} pending
+              </span>
+            </div>
+
+            {!stats.my_tasks || stats.my_tasks.length === 0 ? (
+              <p className="analytics-empty-copy">
+                No pending tasks assigned to you right now.
+              </p>
+            ) : (
+              <div className="analytics-list">
+                {stats.my_tasks.map((task) => (
+                  <Link
+                    key={task.id}
+                    to={`/projects/${task.project}/tasks/${task.id}`}
+                    className="analytics-list-item"
+                  >
+                    <div>
+                      <strong>{task.title}</strong>
+                      <span>
+                        {task.project_name} ·{" "}
+                        {task.due_date
+                          ? `Due ${formatDeadline(task.due_date)}`
+                          : "No due date"}
+                      </span>
+                    </div>
+                    <span className={`analytics-pill priority-${task.priority}`}>
+                      {task.priority}
+                    </span>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="dashboard-analytics-card">
+            <div className="analytics-card-header">
+              <div>
+                <span className="section-label">TIMELINE</span>
+                <h3>Recent Activity</h3>
+              </div>
+              <Link to="/activity" className="analytics-view-all">
+                View all →
+              </Link>
+            </div>
+
+            {!stats.recent_activities || stats.recent_activities.length === 0 ? (
+              <p className="analytics-empty-copy">
+                Project and task updates will appear here.
+              </p>
+            ) : (
+              <div className="analytics-list">
+                {stats.recent_activities.map((item) => (
+                  <div className="analytics-activity-item" key={item.id}>
+                    <strong>{item.description}</strong>
+                    <span>
+                      {item.username} · {item.project_name || "Project"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </section>
 

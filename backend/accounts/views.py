@@ -1,5 +1,6 @@
 import os
 import re
+import uuid
 import requests
 
 from urllib.parse import urlparse
@@ -7,12 +8,16 @@ from urllib.parse import urlparse
 from django.conf import settings
 from django.db import transaction
 from django.contrib.auth.models import User
-from django.db.models import Q, QuerySet
+from django.db.models import Count, F, Q, QuerySet
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
 
 from rest_framework import generics, permissions, status, viewsets
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+
 
 from .models import (
     Project,
@@ -21,6 +26,7 @@ from .models import (
     TeamMember,
     ActivityLog,
     Notification,
+    UserProfile,
 )
 
 from .serializers import (
@@ -35,197 +41,128 @@ from .serializers import (
 
 
 # ============================================================
-# PROJECT VIEWSET
+# SHARED HELPERS
 # ============================================================
 
-class ProjectViewSet(viewsets.ModelViewSet):
-    serializer_class = ProjectSerializer
-    permission_classes = [permissions.IsAuthenticated]
 
-    def get_queryset(self) -> QuerySet[Project]:
-        user = self.request.user
-        return Project.objects.filter(
-            Q(owner=user) | Q(members__user=user)
-        ).distinct()
+def get_accessible_projects(user):
+    """Return projects owned by or shared with the given user."""
+    return Project.objects.filter(
+        Q(owner=user) | Q(members__user=user)
+    ).distinct()
 
-    def perform_create(self, serializer):
-        project = serializer.save(owner=self.request.user)
 
-        TeamMember.objects.get_or_create(
-            project=project,
-            user=self.request.user,
-            defaults={"role": "manager"},
-        )
+def validate_project_assignee(project, assignee):
+    """Ensure a task assignee is either the project owner or a project member."""
+    if assignee is None:
+        return
 
-        ActivityLog.objects.create(
-            user=self.request.user,
-            project=project,
-            action="PROJECT_CREATED",
-            description=f"Created project '{project.name}'",
+    is_member = (
+        project.owner_id == assignee.id
+        or TeamMember.objects.filter(project=project, user=assignee).exists()
+    )
+    if not is_member:
+        raise ValidationError(
+            {"assignee": ["Assignee must be the project owner or a team member."]}
         )
 
 
-# ============================================================
-# TASK VIEWSET
-# ============================================================
-
-class TaskViewSet(viewsets.ModelViewSet):
-    serializer_class = TaskSerializer
-    permission_classes = [permissions.IsAuthenticated]
-
-    def get_queryset(self) -> QuerySet[Task]:
-        project_id = self.kwargs.get("project_pk")
-        user = self.request.user
-
-        accessible_projects = Project.objects.filter(
-            Q(owner=user) | Q(members__user=user)
-        ).distinct()
-
-        return Task.objects.filter(
-            project_id=project_id,
-            project__in=accessible_projects,
-        )
-
-    def perform_create(self, serializer):
-        project_id = self.kwargs.get("project_pk")
-
-        project = Project.objects.get(
-            id=project_id,
-            owner=self.request.user,
-        )
-
-        task = serializer.save(project=project)
-
-        ActivityLog.objects.create(
-            user=self.request.user,
-            project=project,
-            action="TASK_CREATED",
-            description=(
-                f"Created task '{task.title}' "
-                f"in project '{project.name}'"
-            ),
-        )
-
-    def perform_update(self, serializer):
-        old_status = self.get_object().status
-        task = serializer.save()
-
-        if old_status != task.status:
-            ActivityLog.objects.create(
-                user=self.request.user,
-                project=task.project,
-                action="STATUS_CHANGED",
-                description=(
-                    f"Updated status of task '{task.title}' "
-                    f"to {task.get_status_display()}"
-                ),
-            )
+def is_project_owner(project, user):
+    return project.owner_id == user.id
 
 
-# ============================================================
-# COMMENT VIEWSET
-# ============================================================
-
-class CommentViewSet(viewsets.ModelViewSet):
-    serializer_class = CommentSerializer
-    permission_classes = [permissions.IsAuthenticated]
-
-    def get_queryset(self) -> QuerySet[Comment]:
-        task_id = self.kwargs.get("task_pk")
-        user = self.request.user
-
-        accessible_projects = Project.objects.filter(
-            Q(owner=user) | Q(members__user=user)
-        ).distinct()
-
-        return Comment.objects.filter(
-            task_id=task_id,
-            task__project__in=accessible_projects,
-        )
-
-    def perform_create(self, serializer):
-        task_id = self.kwargs.get("task_pk")
-        user = self.request.user
-
-        task = Task.objects.get(
-            id=task_id,
-            project__in=Project.objects.filter(
-                Q(owner=user) | Q(members__user=user)
-            ).distinct(),
-        )
-
-        serializer.save(user=user, task=task)
-
-        ActivityLog.objects.create(
-            user=user,
-            project=task.project,
-            action="COMMENT_ADDED",
-            description=f"Commented on task '{task.title}'",
-        )
+def is_project_manager(project, user):
+    if project.owner_id == user.id:
+        return True
+    return TeamMember.objects.filter(
+        project=project,
+        user=user,
+        role="manager",
+    ).exists()
 
 
-# ============================================================
-# TEAM MEMBER VIEWSET
-# ============================================================
+def require_project_manager(
+    project,
+    user,
+    message="Only the project owner or a manager can perform this action.",
+):
+    if not is_project_manager(project, user):
+        raise PermissionDenied(message)
 
-class TeamMemberViewSet(viewsets.ModelViewSet):
-    serializer_class = TeamMemberSerializer
-    permission_classes = [permissions.IsAuthenticated]
 
-    def get_queryset(self) -> QuerySet[TeamMember]:
-        project_id = self.kwargs.get("project_pk")
-        user = self.request.user
+def notify_task_participants(task, actor, title, message):
+    """Notify task assignee and project owner, avoiding self- and duplicate alerts."""
+    recipient_ids = set()
+    recipients = []
 
-        accessible_projects = Project.objects.filter(
-            Q(owner=user) | Q(members__user=user)
-        ).distinct()
+    for candidate in (task.assignee, task.project.owner):
+        if (
+            candidate is not None
+            and candidate.id != actor.id
+            and candidate.id not in recipient_ids
+        ):
+            recipient_ids.add(candidate.id)
+            recipients.append(candidate)
 
-        return TeamMember.objects.filter(
-            project_id=project_id,
-            project__in=accessible_projects,
-        )
+    if recipients:
+        Notification.objects.bulk_create([
+            Notification(user=recipient, title=title, message=message)
+            for recipient in recipients
+        ])
 
-    def perform_create(self, serializer):
-        project_id = self.kwargs.get("project_pk")
 
-        project = Project.objects.get(
-            id=project_id,
-            owner=self.request.user,
-        )
+def resolve_github_token(user=None):
+    """Return personal GitHub token if configured on user profile, else global token."""
+    if user is not None and user.is_authenticated:
+        profile = UserProfile.objects.filter(user=user).first()
+        if profile and profile.github_token:
+            return profile.github_token
+    return (
+        os.environ.get("GITHUB_TOKEN")
+        or getattr(settings, "GITHUB_TOKEN", "")
+    )
 
-        member = serializer.save(project=project)
 
-        ActivityLog.objects.create(
-            user=self.request.user,
-            project=project,
-            action="MEMBER_ADDED",
-            description=(
-                f"Added {member.user.username} "
-                f"to team as {member.role}"
-            ),
-        )
-
-        Notification.objects.create(
-            user=member.user,
-            title="Added to Project Team",
-            message=(
-                f"You have been added to '{project.name}' "
-                f"as a {member.role}."
-            ),
-        )
+def build_github_headers(token=""):
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "DevFlow-App",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
 
 
 # ============================================================
 # AUTHENTICATION
 # ============================================================
 
+class HealthCheckView(APIView):
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request):
+        return Response({"status": "ok"})
+
+
 class SignupView(APIView):
     permission_classes = [permissions.AllowAny]
 
     def post(self, request):
-        username = request.data.get("username")
-        email = request.data.get("email")
+        username = (request.data.get("username") or "").strip()
+        email = (request.data.get("email") or "").strip()
         password = request.data.get("password")
+        name = (request.data.get("name") or request.data.get("first_name") or "").strip()
+
+        if not username and email:
+            # Fallback username from email prefix if username wasn't explicitly supplied
+            base_username = email.split("@")[0].replace(".", "_")
+            candidate = base_username
+            counter = 1
+            while User.objects.filter(username=candidate).exists():
+                candidate = f"{base_username}{counter}"
+                counter += 1
+            username = candidate
 
         if not username or not email or not password:
             return Response(
@@ -249,10 +186,21 @@ class SignupView(APIView):
             password=password,
         )
 
+        if name:
+            name_parts = name.split(" ", 1)
+            user.first_name = name_parts[0]
+            if len(name_parts) > 1:
+                user.last_name = name_parts[1]
+            user.save(update_fields=["first_name", "last_name"])
+
+        from .models import UserProfile
+        UserProfile.objects.get_or_create(user=user)
+
         return Response(
             {"user": UserSerializer(user).data},
             status=status.HTTP_201_CREATED,
         )
+
 
 
 class UserListView(generics.ListAPIView):
@@ -272,11 +220,7 @@ class ProjectListCreateView(generics.ListCreateAPIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self) -> QuerySet[Project]:
-        user = self.request.user
-
-        return Project.objects.filter(
-            Q(owner=user) | Q(members__user=user)
-        ).distinct()
+        return get_accessible_projects(self.request.user).select_related("owner")
 
     def perform_create(self, serializer):
         project = serializer.save(owner=self.request.user)
@@ -300,11 +244,29 @@ class ProjectDetailView(generics.RetrieveUpdateDestroyAPIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self) -> QuerySet[Project]:
-        user = self.request.user
+        return get_accessible_projects(self.request.user).select_related("owner")
 
-        return Project.objects.filter(
-            Q(owner=user) | Q(members__user=user)
-        ).distinct()
+    def perform_update(self, serializer):
+        project = self.get_object()
+        require_project_manager(
+            project,
+            self.request.user,
+            "Only the project owner or a manager can update this project.",
+        )
+        updated = serializer.save()
+        ActivityLog.objects.create(
+            user=self.request.user,
+            project=updated,
+            action="PROJECT_UPDATED",
+            description=f"Updated project '{updated.name}'",
+        )
+
+    def perform_destroy(self, instance):
+        if not is_project_owner(instance, self.request.user):
+            raise PermissionDenied(
+                "Only the project owner can delete this project."
+            )
+        instance.delete()
 
 
 # ============================================================
@@ -317,24 +279,20 @@ class TaskListCreateView(generics.ListCreateAPIView):
 
     def get_queryset(self) -> QuerySet[Task]:
         project_id = self.kwargs.get("project_id")
-        user = self.request.user
-
-        accessible_projects = Project.objects.filter(
-            Q(owner=user) | Q(members__user=user)
-        ).distinct()
-
         return Task.objects.filter(
             project_id=project_id,
-            project__in=accessible_projects,
-        )
+            project__in=get_accessible_projects(self.request.user),
+        ).select_related("assignee")
 
     def perform_create(self, serializer):
         project_id = self.kwargs.get("project_id")
-
-        project = Project.objects.get(
+        project = get_object_or_404(
+            get_accessible_projects(self.request.user),
             id=project_id,
-            owner=self.request.user,
         )
+
+        assignee = serializer.validated_data.get("assignee")
+        validate_project_assignee(project, assignee)
 
         task = serializer.save(project=project)
 
@@ -348,6 +306,16 @@ class TaskListCreateView(generics.ListCreateAPIView):
             ),
         )
 
+        if task.assignee and task.assignee != self.request.user:
+            Notification.objects.create(
+                user=task.assignee,
+                title="Task Assigned",
+                message=(
+                    f"{self.request.user.username} assigned you to "
+                    f"'{task.title}' in '{project.name}'."
+                ),
+            )
+
 
 class TaskDetailView(generics.RetrieveUpdateDestroyAPIView):
     serializer_class = TaskSerializer
@@ -355,20 +323,27 @@ class TaskDetailView(generics.RetrieveUpdateDestroyAPIView):
 
     def get_queryset(self) -> QuerySet[Task]:
         project_id = self.kwargs.get("project_id")
-        user = self.request.user
-
-        accessible_projects = Project.objects.filter(
-            Q(owner=user) | Q(members__user=user)
-        ).distinct()
-
         return Task.objects.filter(
             project_id=project_id,
-            project__in=accessible_projects,
-        )
+            project__in=get_accessible_projects(self.request.user),
+        ).select_related("assignee", "project")
 
     def perform_update(self, serializer):
-        old_status = self.get_object().status
+        instance = self.get_object()
+        old_status = instance.status
+        old_priority = instance.priority
+        old_due_date = instance.due_date
+        old_assignee_id = instance.assignee_id
+
+        if "assignee" in serializer.validated_data:
+            validate_project_assignee(
+                instance.project,
+                serializer.validated_data.get("assignee"),
+            )
+
         task = serializer.save()
+
+        change_notes = []
 
         if old_status != task.status:
             ActivityLog.objects.create(
@@ -380,6 +355,79 @@ class TaskDetailView(generics.RetrieveUpdateDestroyAPIView):
                     f"to {task.get_status_display()}"
                 ),
             )
+            change_notes.append(f"status -> {task.get_status_display()}")
+
+        updated_fields = []
+        if old_priority != task.priority:
+            updated_fields.append(f"priority to {task.get_priority_display()}")
+            change_notes.append(f"priority -> {task.get_priority_display()}")
+        if old_due_date != task.due_date:
+            due_label = str(task.due_date) if task.due_date else "none"
+            updated_fields.append(f"due date to {due_label}")
+            change_notes.append(f"due date -> {due_label}")
+
+        if updated_fields:
+            ActivityLog.objects.create(
+                user=self.request.user,
+                project=task.project,
+                action="TASK_UPDATED",
+                description=(
+                    f"Updated {', '.join(updated_fields)} on task '{task.title}'"
+                ),
+            )
+
+        if change_notes:
+            notify_task_participants(
+                task,
+                self.request.user,
+                "Task Updated",
+                (
+                    f"{self.request.user.username} updated '{task.title}' "
+                    f"({', '.join(change_notes)})."
+                ),
+            )
+
+        if task.assignee_id != old_assignee_id:
+            if task.assignee:
+                ActivityLog.objects.create(
+                    user=self.request.user,
+                    project=task.project,
+                    action="TASK_ASSIGNED",
+                    description=(
+                        f"Assigned task '{task.title}' "
+                        f"to {task.assignee.username}"
+                    ),
+                )
+                if task.assignee != self.request.user:
+                    Notification.objects.create(
+                        user=task.assignee,
+                        title="Task Assigned",
+                        message=(
+                            f"{self.request.user.username} assigned you to "
+                            f"'{task.title}' in '{task.project.name}'."
+                        ),
+                    )
+            else:
+                ActivityLog.objects.create(
+                    user=self.request.user,
+                    project=task.project,
+                    action="TASK_UNASSIGNED",
+                    description=f"Unassigned task '{task.title}'",
+                )
+
+    def perform_destroy(self, instance):
+        require_project_manager(
+            instance.project,
+            self.request.user,
+            "Only the project owner or a manager can delete tasks.",
+        )
+        ActivityLog.objects.create(
+            user=self.request.user,
+            project=instance.project,
+            action="TASK_DELETED",
+            description=f"Deleted task '{instance.title}'",
+        )
+        instance.delete()
 
 
 # ============================================================
@@ -392,35 +440,34 @@ class CommentListCreateView(generics.ListCreateAPIView):
 
     def get_queryset(self) -> QuerySet[Comment]:
         task_id = self.kwargs.get("task_id")
-        user = self.request.user
-
-        accessible_projects = Project.objects.filter(
-            Q(owner=user) | Q(members__user=user)
-        ).distinct()
-
         return Comment.objects.filter(
             task_id=task_id,
-            task__project__in=accessible_projects,
-        )
+            task__project__in=get_accessible_projects(self.request.user),
+        ).select_related("user")
 
     def perform_create(self, serializer):
         task_id = self.kwargs.get("task_id")
         user = self.request.user
-
-        task = Task.objects.get(
+        task = get_object_or_404(
+            Task,
             id=task_id,
-            project__in=Project.objects.filter(
-                Q(owner=user) | Q(members__user=user)
-            ).distinct(),
+            project__in=get_accessible_projects(user),
         )
 
-        serializer.save(user=user, task=task)
+        comment = serializer.save(user=user, task=task)
 
         ActivityLog.objects.create(
             user=user,
             project=task.project,
             action="COMMENT_ADDED",
             description=f"Commented on task '{task.title}'",
+        )
+
+        notify_task_participants(
+            task,
+            user,
+            "New Comment on Task",
+            f"{user.username} commented on '{task.title}': {comment.content[:80]}",
         )
 
 
@@ -430,16 +477,26 @@ class CommentDetailView(generics.RetrieveUpdateDestroyAPIView):
 
     def get_queryset(self) -> QuerySet[Comment]:
         task_id = self.kwargs.get("task_id")
-        user = self.request.user
-
-        accessible_projects = Project.objects.filter(
-            Q(owner=user) | Q(members__user=user)
-        ).distinct()
-
         return Comment.objects.filter(
             task_id=task_id,
-            task__project__in=accessible_projects,
-        )
+            task__project__in=get_accessible_projects(self.request.user),
+        ).select_related("user", "task__project")
+
+    def perform_update(self, serializer):
+        comment = self.get_object()
+        if comment.user_id != self.request.user.id:
+            raise PermissionDenied("You can only edit your own comments.")
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        if (
+            instance.user_id != self.request.user.id
+            and not is_project_manager(instance.task.project, self.request.user)
+        ):
+            raise PermissionDenied(
+                "You can only delete your own comments unless you are a project manager."
+            )
+        instance.delete()
 
 
 # ============================================================
@@ -452,24 +509,28 @@ class TeamMemberListCreateView(generics.ListCreateAPIView):
 
     def get_queryset(self) -> QuerySet[TeamMember]:
         project_id = self.kwargs.get("project_id")
-        user = self.request.user
-
-        accessible_projects = Project.objects.filter(
-            Q(owner=user) | Q(members__user=user)
-        ).distinct()
-
         return TeamMember.objects.filter(
             project_id=project_id,
-            project__in=accessible_projects,
-        )
+            project__in=get_accessible_projects(self.request.user),
+        ).select_related("user")
 
     def perform_create(self, serializer):
         project_id = self.kwargs.get("project_id")
-
-        project = Project.objects.get(
+        project = get_object_or_404(
+            get_accessible_projects(self.request.user),
             id=project_id,
-            owner=self.request.user,
         )
+        require_project_manager(
+            project,
+            self.request.user,
+            "Only the project owner or a manager can add team members.",
+        )
+
+        target_user = serializer.validated_data.get("user")
+        if TeamMember.objects.filter(project=project, user=target_user).exists():
+            raise ValidationError(
+                {"user": ["This user is already a member of this project."]}
+            )
 
         member = serializer.save(project=project)
 
@@ -483,14 +544,15 @@ class TeamMemberListCreateView(generics.ListCreateAPIView):
             ),
         )
 
-        Notification.objects.create(
-            user=member.user,
-            title="Added to Project Team",
-            message=(
-                f"You have been added to '{project.name}' "
-                f"as a {member.role}."
-            ),
-        )
+        if member.user != self.request.user:
+            Notification.objects.create(
+                user=member.user,
+                title="Added to Project Team",
+                message=(
+                    f"You have been added to '{project.name}' "
+                    f"as a {member.role}."
+                ),
+            )
 
 
 class TeamMemberDetailView(generics.RetrieveUpdateDestroyAPIView):
@@ -499,33 +561,176 @@ class TeamMemberDetailView(generics.RetrieveUpdateDestroyAPIView):
 
     def get_queryset(self) -> QuerySet[TeamMember]:
         project_id = self.kwargs.get("project_id")
-        user = self.request.user
-
-        accessible_projects = Project.objects.filter(
-            Q(owner=user) | Q(members__user=user)
-        ).distinct()
-
         return TeamMember.objects.filter(
             project_id=project_id,
-            project__in=accessible_projects,
+            project__in=get_accessible_projects(self.request.user),
+        ).select_related("user", "project")
+
+    def perform_update(self, serializer):
+        instance = self.get_object()
+        require_project_manager(
+            instance.project,
+            self.request.user,
+            "Only the project owner or a manager can update member roles.",
         )
 
+        if (
+            "user" in serializer.validated_data
+            and serializer.validated_data["user"].id != instance.user_id
+        ):
+            raise ValidationError(
+                {"user": ["Cannot reassign an existing team membership."]}
+            )
+
+        new_role = serializer.validated_data.get("role", instance.role)
+        if (
+            instance.user_id == instance.project.owner_id
+            and new_role != "manager"
+        ):
+            raise ValidationError(
+                {"role": ["Cannot change the project owner's role."]}
+            )
+
+        old_role = instance.role
+        member = serializer.save()
+
+        if old_role != member.role:
+            ActivityLog.objects.create(
+                user=self.request.user,
+                project=member.project,
+                action="MEMBER_ROLE_UPDATED",
+                description=(
+                    f"Updated {member.user.username}'s role "
+                    f"from {old_role} to {member.role}"
+                ),
+            )
+            if member.user != self.request.user:
+                Notification.objects.create(
+                    user=member.user,
+                    title="Project Role Updated",
+                    message=(
+                        f"Your role in '{member.project.name}' was updated "
+                        f"to {member.role}."
+                    ),
+                )
+
+    def perform_destroy(self, instance):
+        if instance.user_id == instance.project.owner_id:
+            raise PermissionDenied(
+                "The project owner cannot be removed from the project."
+            )
+
+        if (
+            not is_project_manager(instance.project, self.request.user)
+            and instance.user_id != self.request.user.id
+        ):
+            raise PermissionDenied(
+                "Only the project owner or a manager can remove team members."
+            )
+
+        ActivityLog.objects.create(
+            user=self.request.user,
+            project=instance.project,
+            action="MEMBER_REMOVED",
+            description=f"Removed {instance.user.username} from team",
+        )
+
+        if instance.user != self.request.user:
+            Notification.objects.create(
+                user=instance.user,
+                title="Removed from Project Team",
+                message=(
+                    f"You have been removed from '{instance.project.name}'."
+                ),
+            )
+
+        instance.delete()
+
 
 # ============================================================
-# GITHUB INTEGRATION, RECENT COMMITS AND ISSUES
+# GITHUB ACCOUNT & INTEGRATION
 # ============================================================
+
+
+class GitHubAccountView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        profile, _ = UserProfile.objects.get_or_create(user=request.user)
+        return Response({
+            "connected": bool(profile.github_token),
+            "github_username": profile.github_username or "",
+        })
+
+    def post(self, request):
+        token = (request.data.get("token") or "").strip()
+        if not token:
+            return Response(
+                {"error": "Provide a GitHub Personal Access Token."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            response = requests.get(
+                "https://api.github.com/user",
+                headers=build_github_headers(token),
+                timeout=10,
+            )
+        except requests.RequestException:
+            return Response(
+                {"error": "Could not reach GitHub to verify your token."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        if response.status_code != 200:
+            return Response(
+                {"error": "Invalid or unauthorized GitHub token."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        data = response.json() if response.content else {}
+        github_username = (data.get("login") or "").strip()
+        if not github_username:
+            return Response(
+                {"error": "GitHub did not return an account username."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        profile, _ = UserProfile.objects.get_or_create(user=request.user)
+        profile.github_token = token
+        profile.github_username = github_username
+        profile.save(update_fields=["github_token", "github_username"])
+
+        return Response({
+            "connected": True,
+            "github_username": github_username,
+            "message": f"Connected GitHub account @{github_username}.",
+        })
+
+    def delete(self, request):
+        profile, _ = UserProfile.objects.get_or_create(user=request.user)
+        profile.github_token = ""
+        profile.github_username = ""
+        profile.save(update_fields=["github_token", "github_username"])
+
+        return Response({
+            "connected": False,
+            "github_username": "",
+            "message": "GitHub account disconnected.",
+        })
+
 
 class GitHubIntegrationView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get_project(self, request, project_id):
         try:
-            return Project.objects.get(
-                id=project_id,
-                owner=request.user,
-            )
+            return Project.objects.filter(
+                Q(owner=request.user) | Q(members__user=request.user)
+            ).distinct().get(id=project_id)
         except Project.DoesNotExist:
             return None
+
 
     def normalize_repo(self, value):
         if not isinstance(value, str):
@@ -572,20 +777,9 @@ class GitHubIntegrationView(APIView):
 
         return f"{owner}/{repo}"
 
-    def github_get(self, url):
-        token = (
-            os.environ.get("GITHUB_TOKEN")
-            or getattr(settings, "GITHUB_TOKEN", "")
-        )
-
-        headers = {
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "DevFlow-App",
-            "X-GitHub-Api-Version": "2022-11-28",
-        }
-
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
+    def github_get(self, url, user=None):
+        token = resolve_github_token(user)
+        headers = build_github_headers(token)
 
         try:
             response = requests.get(
@@ -673,6 +867,8 @@ class GitHubIntegrationView(APIView):
                 "repo": None,
                 "commits": [],
                 "issues": [],
+                "branches": [],
+                "pull_requests": [],
             })
 
         repo_name = self.normalize_repo(project.github_repo)
@@ -684,12 +880,14 @@ class GitHubIntegrationView(APIView):
                 "repo_name": project.github_repo,
                 "commits": [],
                 "issues": [],
+                "branches": [],
+                "pull_requests": [],
                 "error": "The saved GitHub repository name is invalid.",
             })
 
         base_url = f"https://api.github.com/repos/{repo_name}"
 
-        response, error_response = self.github_get(base_url)
+        response, error_response = self.github_get(base_url, request.user)
 
         if error_response is not None:
             return error_response
@@ -740,7 +938,8 @@ class GitHubIntegrationView(APIView):
         commits = []
 
         commits_response, commits_error = self.github_get(
-            f"{base_url}/commits?per_page=5"
+            f"{base_url}/commits?per_page=5",
+            request.user,
         )
 
         if commits_error is not None:
@@ -789,7 +988,8 @@ class GitHubIntegrationView(APIView):
 
         issues_response, issues_error = self.github_get(
             f"{base_url}/issues"
-            "?state=all&sort=updated&direction=desc&per_page=30"
+            "?state=all&sort=updated&direction=desc&per_page=30",
+            request.user,
         )
 
         if issues_error is not None:
@@ -837,11 +1037,80 @@ class GitHubIntegrationView(APIView):
                             "html_url": item.get("html_url"),
                         })
 
+        branches = []
+        branches_response, branches_error = self.github_get(
+            f"{base_url}/branches?per_page=15",
+            request.user,
+        )
+        if branches_error is not None:
+            return branches_error
+        if branches_response is not None:
+            branches_err = self.github_error_response(branches_response)
+            if branches_err is not None:
+                return branches_err
+            if branches_response.status_code == 200:
+                try:
+                    branch_items = branches_response.json()
+                except ValueError:
+                    branch_items = []
+                if isinstance(branch_items, list):
+                    for item in branch_items:
+                        if not isinstance(item, dict):
+                            continue
+                        commit_obj = item.get("commit") or {}
+                        branches.append({
+                            "name": item.get("name") or "",
+                            "protected": bool(item.get("protected", False)),
+                            "commit_sha": (commit_obj.get("sha") or "")[:7],
+                        })
+
+        pull_requests = []
+        pulls_response, pulls_error = self.github_get(
+            f"{base_url}/pulls?state=all&sort=updated&direction=desc&per_page=15",
+            request.user,
+        )
+        if pulls_error is not None:
+            return pulls_error
+        if pulls_response is not None:
+            pulls_err = self.github_error_response(pulls_response)
+            if pulls_err is not None:
+                return pulls_err
+            if pulls_response.status_code == 200:
+                try:
+                    pull_items = pulls_response.json()
+                except ValueError:
+                    pull_items = []
+                if isinstance(pull_items, list):
+                    for item in pull_items:
+                        if not isinstance(item, dict):
+                            continue
+                        pr_user = item.get("user") or {}
+                        head = item.get("head") or {}
+                        base = item.get("base") or {}
+                        pr_state = (
+                            "merged"
+                            if item.get("merged_at")
+                            else item.get("state", "open")
+                        )
+                        pull_requests.append({
+                            "id": item.get("id"),
+                            "number": item.get("number"),
+                            "title": item.get("title") or "Untitled PR",
+                            "state": pr_state,
+                            "author": pr_user.get("login") or "Unknown",
+                            "branch": head.get("ref") or "",
+                            "base_branch": base.get("ref") or "",
+                            "created_at": item.get("created_at"),
+                            "updated_at": item.get("updated_at"),
+                            "html_url": item.get("html_url"),
+                        })
+
         return Response({
             "connected": True,
             "valid": True,
             "repo_name": data.get("full_name"),
             "description": data.get("description"),
+            "default_branch": data.get("default_branch"),
             "stars": data.get("stargazers_count", 0),
             "forks": data.get("forks_count", 0),
             "open_issues": data.get("open_issues_count", 0),
@@ -849,6 +1118,8 @@ class GitHubIntegrationView(APIView):
             "language": data.get("language"),
             "commits": commits,
             "issues": issues,
+            "branches": branches,
+            "pull_requests": pull_requests,
         })
 
     def post(self, request, project_id):
@@ -859,6 +1130,12 @@ class GitHubIntegrationView(APIView):
                 {"error": "Project not found or unauthorized."},
                 status=status.HTTP_404_NOT_FOUND,
             )
+
+        require_project_manager(
+            project,
+            request.user,
+            "Only the project owner or a manager can connect a GitHub repository.",
+        )
 
         submitted_repo = (
             request.data.get("github_repo")
@@ -880,7 +1157,8 @@ class GitHubIntegrationView(APIView):
             )
 
         response, error_response = self.github_get(
-            f"https://api.github.com/repos/{repo_name}"
+            f"https://api.github.com/repos/{repo_name}",
+            request.user,
         )
 
         if error_response is not None:
@@ -959,6 +1237,12 @@ class GitHubIntegrationView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
+        require_project_manager(
+            project,
+            request.user,
+            "Only the project owner or a manager can disconnect a GitHub repository.",
+        )
+
         if not project.github_repo:
             return Response({
                 "message": "No GitHub repository is connected.",
@@ -994,53 +1278,121 @@ class DashboardStatsView(APIView):
 
     def get(self, request):
         user = request.user
-
-        projects = Project.objects.filter(
-            Q(owner=user) | Q(members__user=user)
-        ).distinct()
-
+        today = timezone.localdate()
+        projects = get_accessible_projects(user)
         tasks = Task.objects.filter(project__in=projects)
 
+        agg = tasks.aggregate(
+            total_tasks=Count("id"),
+            completed_tasks=Count("id", filter=Q(status="done")),
+            in_progress_tasks=Count("id", filter=Q(status="in_progress")),
+            testing_tasks=Count("id", filter=Q(status="testing")),
+            todo_tasks=Count("id", filter=Q(status="todo")),
+            overdue_tasks=Count(
+                "id",
+                filter=Q(due_date__lt=today) & ~Q(status="done"),
+            ),
+            assigned_to_me=Count("id", filter=Q(assignee=user)),
+            assigned_pending=Count(
+                "id",
+                filter=Q(assignee=user) & ~Q(status="done"),
+            ),
+        )
+
+        total_tasks = agg["total_tasks"] or 0
+        completed_tasks = agg["completed_tasks"] or 0
+
+        project_rows = projects.annotate(
+            total_tasks=Count("tasks", distinct=True),
+            completed_tasks=Count(
+                "tasks",
+                filter=Q(tasks__status="done"),
+                distinct=True,
+            ),
+            in_progress_tasks=Count(
+                "tasks",
+                filter=Q(tasks__status="in_progress"),
+                distinct=True,
+            ),
+            testing_tasks=Count(
+                "tasks",
+                filter=Q(tasks__status="testing"),
+                distinct=True,
+            ),
+            todo_tasks=Count(
+                "tasks",
+                filter=Q(tasks__status="todo"),
+                distinct=True,
+            ),
+            overdue_tasks=Count(
+                "tasks",
+                filter=Q(tasks__due_date__lt=today) & ~Q(tasks__status="done"),
+                distinct=True,
+            ),
+        )
+
+        project_progress = []
+        for proj in project_rows:
+            p_total = proj.total_tasks or 0
+            p_done = proj.completed_tasks or 0
+            project_progress.append({
+                "id": str(proj.id),
+                "name": proj.name,
+                "total_tasks": p_total,
+                "completed_tasks": p_done,
+                "in_progress_tasks": proj.in_progress_tasks or 0,
+                "testing_tasks": proj.testing_tasks or 0,
+                "todo_tasks": proj.todo_tasks or 0,
+                "overdue_tasks": proj.overdue_tasks or 0,
+                "progress": (
+                    0 if p_total == 0 else round((p_done / p_total) * 100)
+                ),
+            })
+
+        my_tasks_qs = (
+            tasks.filter(assignee=user)
+            .exclude(status="done")
+            .select_related("project")
+            .order_by(F("due_date").asc(nulls_last=True), "-created_at")[:5]
+        )
+        my_tasks = [
+            {
+                "id": str(t.id),
+                "title": t.title,
+                "project": str(t.project_id),
+                "project_name": t.project.name,
+                "status": t.status,
+                "priority": t.priority,
+                "due_date": t.due_date.isoformat() if t.due_date else None,
+            }
+            for t in my_tasks_qs
+        ]
+
+        recent_activities_qs = (
+            ActivityLog.objects.filter(project__in=projects)
+            .select_related("user", "project")
+            .order_by("-created_at")[:6]
+        )
+        recent_activities = ActivityLogSerializer(
+            recent_activities_qs,
+            many=True,
+        ).data
+
         return Response({
-            "total_projects": projects.count(),
-            "total_tasks": tasks.count(),
-            "completed_tasks": tasks.filter(status="done").count(),
-            "in_progress_tasks": tasks.filter(
-                status="in_progress"
-            ).count(),
-            "testing_tasks": tasks.filter(status="testing").count(),
-            "todo_tasks": tasks.filter(status="todo").count(),
+            "total_projects": len(project_progress),
+            "total_tasks": total_tasks,
+            "completed_tasks": completed_tasks,
+            "pending_tasks": total_tasks - completed_tasks,
+            "in_progress_tasks": agg["in_progress_tasks"] or 0,
+            "testing_tasks": agg["testing_tasks"] or 0,
+            "todo_tasks": agg["todo_tasks"] or 0,
+            "overdue_tasks": agg["overdue_tasks"] or 0,
+            "assigned_to_me": agg["assigned_to_me"] or 0,
+            "assigned_pending": agg["assigned_pending"] or 0,
+            "project_progress": project_progress,
+            "my_tasks": my_tasks,
+            "recent_activities": recent_activities,
         })
-
-
-# ============================================================
-# NOTIFICATIONS
-# ============================================================
-
-class NotificationViewSet(viewsets.ModelViewSet):
-    serializer_class = NotificationSerializer
-    permission_classes = [permissions.IsAuthenticated]
-
-    def get_queryset(self) -> QuerySet[Notification]:
-        return Notification.objects.filter(user=self.request.user)
-
-
-# ============================================================
-# ACTIVITY LOG
-# ============================================================
-
-class ActivityLogListView(generics.ListAPIView):
-    serializer_class = ActivityLogSerializer
-    permission_classes = [permissions.IsAuthenticated]
-
-    def get_queryset(self) -> QuerySet[ActivityLog]:
-        user = self.request.user
-
-        user_projects = Project.objects.filter(
-            Q(owner=user) | Q(members__user=user)
-        ).distinct()
-
-        return ActivityLog.objects.filter(project__in=user_projects)
 
 
 # ============================================================
@@ -1064,16 +1416,16 @@ class GitHubIssueImportView(APIView):
             )
 
         try:
-            project = Project.objects.get(
-                id=project_id,
-                owner=request.user,
-            )
+            project = Project.objects.filter(
+                Q(owner=request.user) | Q(members__user=request.user)
+            ).distinct().get(id=project_id)
 
         except Project.DoesNotExist:
             return Response(
                 {"error": "Project not found or access denied."},
                 status=status.HTTP_404_NOT_FOUND,
             )
+
 
         repo = (project.github_repo or "").strip()
 
@@ -1101,19 +1453,7 @@ class GitHubIssueImportView(APIView):
             f"{normalized_repo}/issues/{issue_number}"
         )
 
-        token = (
-            os.environ.get("GITHUB_TOKEN")
-            or getattr(settings, "GITHUB_TOKEN", "")
-        )
-
-        headers = {
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "DevFlow-App",
-            "X-GitHub-Api-Version": "2022-11-28",
-        }
-
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
+        headers = build_github_headers(resolve_github_token(request.user))
 
         try:
             github_response = requests.get(
@@ -1297,20 +1637,56 @@ class NotificationViewSet(viewsets.ModelViewSet):
         return Response(serializer.data)
 
 
+class NotificationMarkAllReadView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        updated = Notification.objects.filter(
+            user=request.user,
+            is_read=False,
+        ).update(is_read=True)
+
+        return Response({
+            "updated": updated,
+            "unread_count": 0,
+        })
+
+
+class NotificationUnreadCountView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        unread_count = Notification.objects.filter(
+            user=request.user,
+            is_read=False,
+        ).count()
+
+        return Response({"unread_count": unread_count})
+
+
 class ActivityLogListView(generics.ListAPIView):
     serializer_class = ActivityLogSerializer
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
-        user = self.request.user
-
-        user_projects = Project.objects.filter(
-            Q(owner=user) | Q(members__user=user)
-        ).distinct()
-
-        return (
+        user_projects = get_accessible_projects(self.request.user)
+        queryset = (
             ActivityLog.objects
             .filter(project__in=user_projects)
             .select_related("user", "project")
             .order_by("-created_at")
         )
+
+        project_id = (self.request.query_params.get("project") or "").strip()
+        if project_id:
+            try:
+                parsed_id = uuid.UUID(project_id)
+            except ValueError:
+                return queryset.none()
+            queryset = queryset.filter(project_id=parsed_id)
+
+        action = (self.request.query_params.get("action") or "").strip()
+        if action:
+            queryset = queryset.filter(action=action)
+
+        return queryset

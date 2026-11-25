@@ -3226,3 +3226,113 @@
   }
 }
 
+.github-account-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 15px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #f8fafc;
+  font-size: 13px;
+  color: #475569;
+}
+
+.github-account-btn {
+  padding: 7px 12px;
+  border: 1px solid #2563eb;
+  border-radius: 8px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.github-account-btn.secondary {
+  border-color: #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+}
+
+.github-account-form {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.github-account-form input {
+  flex: 1;
+  min-width: 220px;
+  padding: 9px 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.github-branches-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.github-branch-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 11px;
+  border: 1px solid #e2e8f0;
+  border-radius: 9px;
+  background: #ffffff;
+  font-size: 12px;
+}
+
+.github-branch-name {
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.github-branch-tag {
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.github-branch-tag.default {
+  background: #eff6ff;
+  color: #2563eb;
+}
+
+.github-branch-tag.protected {
+  background: #fff7ed;
+  color: #c2410c;
+}
+
+.github-pr-state {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.github-pr-state.open {
+  background: #ecfdf3;
+  color: #027a48;
+}
+
+.github-pr-state.merged {
+  background: #f4f3ff;
+  color: #6941c6;
+}
+
+.github-pr-state.closed {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+

@@ -1,8 +1,9 @@
 
 import { useCallback, useEffect, useState } from "react";
 import apiFetch from "../api";
+import ConfirmDialog from "./ConfirmDialog";
 
-function GitHubRepository({ projectId }) {
+function GitHubRepository({ projectId, canManage = true }) {
   const [repository, setRepository] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -10,12 +11,37 @@ function GitHubRepository({ projectId }) {
   const [repoInput, setRepoInput] = useState("");
   const [connecting, setConnecting] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [issueFilter, setIssueFilter] = useState("all");
   const [notice, setNotice] = useState("");
   const [importingIssues, setImportingIssues] = useState({});
   const [importedIssues, setImportedIssues] = useState({});
+  const [prFilter, setPrFilter] = useState("all");
+  const [githubAccount, setGithubAccount] = useState({
+    connected: false,
+    github_username: "",
+  });
+  const [showAccountForm, setShowAccountForm] = useState(false);
+  const [tokenInput, setTokenInput] = useState("");
+  const [savingAccount, setSavingAccount] = useState(false);
 
   const endpoint = `/api/accounts/projects/${projectId}/github/`;
+  const accountEndpoint = "/api/accounts/github/account/";
+
+  const fetchAccount = useCallback(async () => {
+    try {
+      const response = await apiFetch(accountEndpoint);
+      if (response.ok) {
+        const data = await response.json();
+        setGithubAccount({
+          connected: Boolean(data.connected),
+          github_username: data.github_username || "",
+        });
+      }
+    } catch {
+      // Optional personal token status
+    }
+  }, []);
 
   const fetchRepository = useCallback(
     async (showLoader = true) => {
@@ -48,10 +74,69 @@ function GitHubRepository({ projectId }) {
   useEffect(() => {
     const timeoutId = window.setTimeout(() => {
       fetchRepository();
+      fetchAccount();
     }, 0);
 
     return () => window.clearTimeout(timeoutId);
-  }, [fetchRepository]);
+  }, [fetchRepository, fetchAccount]);
+
+  const connectGitHubAccount = async (event) => {
+    event.preventDefault();
+    if (!tokenInput.trim()) {
+      setError("Enter a GitHub Personal Access Token.");
+      return;
+    }
+
+    setSavingAccount(true);
+    setError("");
+    setNotice("");
+
+    try {
+      const response = await apiFetch(accountEndpoint, {
+        method: "POST",
+        body: JSON.stringify({ token: tokenInput.trim() }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.error || "Could not verify GitHub token.");
+      }
+
+      setGithubAccount({
+        connected: true,
+        github_username: data.github_username || "",
+      });
+      setTokenInput("");
+      setShowAccountForm(false);
+      setNotice(data.message || "GitHub account connected.");
+      await fetchRepository(false);
+    } catch (err) {
+      setError(err.message || "Could not connect GitHub account.");
+    } finally {
+      setSavingAccount(false);
+    }
+  };
+
+  const disconnectGitHubAccount = async () => {
+    setSavingAccount(true);
+    setError("");
+    setNotice("");
+
+    try {
+      const response = await apiFetch(accountEndpoint, { method: "DELETE" });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.error || "Could not disconnect GitHub account.");
+      }
+
+      setGithubAccount({ connected: false, github_username: "" });
+      setNotice(data.message || "GitHub account disconnected.");
+    } catch (err) {
+      setError(err.message || "Could not disconnect GitHub account.");
+    } finally {
+      setSavingAccount(false);
+    }
+  };
 
   const connectRepository = async (event) => {
     event.preventDefault();
@@ -90,14 +175,6 @@ function GitHubRepository({ projectId }) {
   };
 
   const disconnectRepository = async () => {
-    if (
-      !window.confirm(
-        "Disconnect this GitHub repository from the project?"
-      )
-    ) {
-      return;
-    }
-
     setDisconnecting(true);
     setError("");
     setNotice("");
@@ -126,6 +203,7 @@ function GitHubRepository({ projectId }) {
       setError(err.message || "Could not disconnect repository.");
     } finally {
       setDisconnecting(false);
+      setConfirmDisconnect(false);
     }
   };
 
@@ -210,10 +288,23 @@ function GitHubRepository({ projectId }) {
     ? repository.commits
     : [];
 
+  const branches = Array.isArray(repository?.branches)
+    ? repository.branches
+    : [];
+
+  const pullRequests = Array.isArray(repository?.pull_requests)
+    ? repository.pull_requests
+    : [];
+
   const filteredIssues = issues.filter((issue) => {
     if (issueFilter === "open") return issue.state === "open";
     if (issueFilter === "closed") return issue.state === "closed";
     return true;
+  });
+
+  const filteredPullRequests = pullRequests.filter((pr) => {
+    if (prFilter === "all") return true;
+    return pr.state === prFilter;
   });
 
   const isConnected =
@@ -284,6 +375,66 @@ function GitHubRepository({ projectId }) {
         </div>
       )}
 
+      <div className="github-account-bar">
+        <div className="github-account-status">
+          {githubAccount.connected ? (
+            <span>
+              GitHub account connected as{" "}
+              <strong>@{githubAccount.github_username}</strong>
+            </span>
+          ) : (
+            <span>
+              Optional: connect a personal GitHub token for private repos &amp;
+              higher rate limits.
+            </span>
+          )}
+        </div>
+
+        <div className="github-account-actions">
+          {githubAccount.connected ? (
+            <button
+              type="button"
+              className="github-account-btn secondary"
+              onClick={disconnectGitHubAccount}
+              disabled={savingAccount}
+            >
+              {savingAccount ? "Disconnecting..." : "Disconnect Account"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="github-account-btn"
+              onClick={() => setShowAccountForm((prev) => !prev)}
+            >
+              {showAccountForm ? "Cancel" : "Connect GitHub Account"}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {showAccountForm && !githubAccount.connected && (
+        <form
+          className="github-account-form"
+          onSubmit={connectGitHubAccount}
+        >
+          <input
+            type="password"
+            value={tokenInput}
+            onChange={(event) => setTokenInput(event.target.value)}
+            placeholder="Paste GitHub Personal Access Token (ghp_...)"
+            aria-label="GitHub Personal Access Token"
+            required
+          />
+          <button
+            type="submit"
+            className="project-primary-button"
+            disabled={savingAccount}
+          >
+            {savingAccount ? "Verifying..." : "Save Token"}
+          </button>
+        </form>
+      )}
+
       {!isConnected ? (
         <div className="github-connect-card">
           <div className="github-connect-icon" aria-hidden="true">
@@ -299,28 +450,31 @@ function GitHubRepository({ projectId }) {
           </h3>
 
           <p>
-            Enter a public GitHub repository to view its details, recent
-            commits, and issues directly in DevFlow.
+            {canManage
+              ? "Enter a public GitHub repository to view its details, recent commits, and issues directly in DevFlow."
+              : "A project owner or manager can connect a GitHub repository to this project."}
           </p>
 
-          <form className="github-connect-form" onSubmit={connectRepository}>
-            <input
-              type="text"
-              value={repoInput}
-              onChange={(event) => setRepoInput(event.target.value)}
-              placeholder="owner/repository or GitHub URL"
-              aria-label="GitHub repository"
-              required
-            />
+          {canManage && (
+            <form className="github-connect-form" onSubmit={connectRepository}>
+              <input
+                type="text"
+                value={repoInput}
+                onChange={(event) => setRepoInput(event.target.value)}
+                placeholder="owner/repository or GitHub URL"
+                aria-label="GitHub repository"
+                required
+              />
 
-            <button
-              type="submit"
-              className="project-primary-button"
-              disabled={connecting}
-            >
-              {connecting ? "Connecting..." : "Connect Repository"}
-            </button>
-          </form>
+              <button
+                type="submit"
+                className="project-primary-button"
+                disabled={connecting}
+              >
+                {connecting ? "Connecting..." : "Connect Repository"}
+              </button>
+            </form>
+          )}
         </div>
       ) : (
         <>
@@ -357,14 +511,16 @@ function GitHubRepository({ projectId }) {
                 </a>
               )}
 
-              <button
-                type="button"
-                className="github-disconnect-button"
-                onClick={disconnectRepository}
-                disabled={disconnecting}
-              >
-                {disconnecting ? "Disconnecting..." : "Disconnect"}
-              </button>
+              {canManage && (
+                <button
+                  type="button"
+                  className="github-disconnect-button"
+                  onClick={() => setConfirmDisconnect(true)}
+                  disabled={disconnecting}
+                >
+                  {disconnecting ? "Disconnecting..." : "Disconnect"}
+                </button>
+              )}
             </div>
           </div>
 
@@ -401,6 +557,138 @@ function GitHubRepository({ projectId }) {
               </div>
             </div>
           </div>
+
+          <section className="github-content-section">
+            <div className="github-section-title">
+              <div>
+                <h3>Branches</h3>
+                <p>Active branches in this repository.</p>
+              </div>
+              <span className="github-count-badge">{branches.length}</span>
+            </div>
+
+            {branches.length === 0 ? (
+              <div className="github-empty-state">
+                <h4>No branches returned</h4>
+                <p>Branches could not be loaded for this repository.</p>
+              </div>
+            ) : (
+              <div className="github-branches-list">
+                {branches.map((branch) => (
+                  <div className="github-branch-chip" key={branch.name}>
+                    <span className="github-branch-name">{branch.name}</span>
+                    {repository.default_branch === branch.name && (
+                      <span className="github-branch-tag default">default</span>
+                    )}
+                    {branch.protected && (
+                      <span className="github-branch-tag protected">
+                        protected
+                      </span>
+                    )}
+                    {branch.commit_sha && (
+                      <code className="github-commit-sha">
+                        {branch.commit_sha}
+                      </code>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="github-content-section">
+            <div className="github-section-title">
+              <div>
+                <h3>Pull Requests</h3>
+                <p>Recent pull requests and merge status.</p>
+              </div>
+              <span className="github-count-badge">
+                {pullRequests.length}
+              </span>
+            </div>
+
+            <div className="github-issue-filters">
+              {["all", "open", "merged", "closed"].map((filter) => (
+                <button
+                  key={filter}
+                  type="button"
+                  className={prFilter === filter ? "active" : ""}
+                  onClick={() => setPrFilter(filter)}
+                >
+                  {filter[0].toUpperCase() + filter.slice(1)}
+                  {" ("}
+                  {filter === "all"
+                    ? pullRequests.length
+                    : pullRequests.filter((pr) => pr.state === filter).length}
+                  {")"}
+                </button>
+              ))}
+            </div>
+
+            {filteredPullRequests.length === 0 ? (
+              <div className="github-empty-state">
+                <h4>
+                  {pullRequests.length === 0
+                    ? "No pull requests found"
+                    : `No ${prFilter} pull requests`}
+                </h4>
+                <p>
+                  {pullRequests.length === 0
+                    ? "No pull requests were returned by GitHub for this repository."
+                    : "Try another filter to view other pull requests."}
+                </p>
+              </div>
+            ) : (
+              <div className="github-issues-list">
+                {filteredPullRequests.map((pr) => (
+                  <article
+                    className="github-issue-card"
+                    key={pr.id || pr.number}
+                  >
+                    <div className="github-issue-status">
+                      <span className={`github-pr-state ${pr.state}`}>
+                        {pr.state === "merged"
+                          ? "⑂ Merged"
+                          : pr.state === "closed"
+                            ? "× Closed"
+                            : "● Open"}
+                      </span>
+                    </div>
+
+                    <div className="github-issue-main">
+                      <a
+                        href={pr.html_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="github-issue-title"
+                      >
+                        {pr.title}
+                      </a>
+
+                      <p className="github-issue-meta">
+                        #{pr.number} by <strong>{pr.author || "Unknown"}</strong>
+                        {pr.branch && pr.base_branch
+                          ? ` · ${pr.branch} → ${pr.base_branch}`
+                          : ""}
+                        {" · "}
+                        {formatDate(pr.created_at)}
+                      </p>
+                    </div>
+
+                    <a
+                      href={pr.html_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="github-issue-link"
+                      aria-label={`Open pull request ${pr.number} on GitHub`}
+                    >
+                      ↗
+                    </a>
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
 
           <section className="github-content-section">
             <div className="github-section-title">
@@ -578,6 +866,16 @@ function GitHubRepository({ projectId }) {
           </section>
         </>
       )}
+
+      <ConfirmDialog
+        open={confirmDisconnect}
+        title="Disconnect GitHub repository"
+        message="Disconnect this GitHub repository from the project?"
+        confirmLabel="Disconnect"
+        loading={disconnecting}
+        onCancel={() => setConfirmDisconnect(false)}
+        onConfirm={disconnectRepository}
+      />
     </section>
   );
 }

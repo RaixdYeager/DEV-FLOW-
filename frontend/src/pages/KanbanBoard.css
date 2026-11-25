@@ -640,6 +640,11 @@
   font-weight: 800;
 }
 
+.priority-urgent {
+  background: #fef2f2;
+  color: #991b1b;
+}
+
 .priority-high {
   background: #fff1f2;
   color: #dc2626;
@@ -690,6 +695,15 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
   line-clamp: 3;
+}
+
+.task-assignee-line {
+  margin-top: 10px;
+
+  color: #475467;
+
+  font-size: 11px;
+  font-weight: 700;
 }
 
 .task-card-footer {
@@ -959,10 +973,11 @@
   display: grid;
 
   grid-template-columns:
-    minmax(260px, 2fr)
-    minmax(130px, 1fr)
-    minmax(100px, 0.8fr)
-    minmax(130px, 1fr)
+    minmax(220px, 2fr)
+    minmax(125px, 1fr)
+    minmax(95px, 0.8fr)
+    minmax(110px, 0.9fr)
+    minmax(120px, 1fr)
     70px;
 
   align-items: center;
@@ -1442,4 +1457,170 @@
   background: #eff6ff;
 
   color: #2563eb;
+}
+
+/* =========================
+   TIMELINE VIEW
+========================= */
+
+.kanban-timeline-card {
+  background: #ffffff;
+  border: 1px solid #e2e7ee;
+  border-radius: 16px;
+  overflow: hidden;
+}
+
+.kanban-timeline-section {
+  padding: 22px 24px;
+}
+
+.kanban-timeline-unscheduled {
+  border-top: 1px solid #edf0f4;
+  background: #fafcff;
+}
+
+.kanban-timeline-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.kanban-timeline-heading h3 {
+  margin: 0;
+  color: #172033;
+  font-size: 16px;
+}
+
+.kanban-timeline-heading span {
+  color: #667085;
+  font-size: 12px;
+}
+
+.kanban-timeline-empty-note {
+  margin: 0;
+  color: #667085;
+  font-size: 13px;
+}
+
+.kanban-timeline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.kanban-timeline-item {
+  display: grid;
+  grid-template-columns: 150px 14px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  padding: 14px 16px;
+  border: 1px solid #edf0f4;
+  border-radius: 12px;
+  background: #ffffff;
+}
+
+.kanban-timeline-date-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.kanban-timeline-date-col strong {
+  color: #172033;
+  font-size: 13px;
+}
+
+.kanban-timeline-dot {
+  width: 10px;
+  height: 10px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: #2563eb;
+}
+
+.kanban-timeline-body {
+  min-width: 0;
+}
+
+.kanban-timeline-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.kanban-timeline-title {
+  color: #172033;
+  font-size: 14px;
+  font-weight: 750;
+  text-decoration: none;
+}
+
+.kanban-timeline-title:hover {
+  color: #2563eb;
+}
+
+.kanban-timeline-desc {
+  margin: 6px 0 0;
+  color: #667085;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.kanban-timeline-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
+  color: #667085;
+  font-size: 12px;
+}
+
+.kanban-timeline-meta select {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid #d9e0e8;
+  border-radius: 7px;
+  background: #ffffff;
+  color: #475467;
+  font-family: inherit;
+  font-size: 11px;
+}
+
+.kanban-timeline-unscheduled-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.kanban-timeline-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid #e2e7ee;
+  border-radius: 10px;
+  background: #ffffff;
+  color: #172033;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.kanban-timeline-chip:hover {
+  border-color: #2563eb;
+}
+
+@media (max-width: 720px) {
+  .kanban-timeline-item {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .kanban-timeline-dot {
+    display: none;
+  }
 }

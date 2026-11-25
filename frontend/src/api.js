@@ -1,10 +1,11 @@
+export const API_ORIGIN = (
+  import.meta.env?.VITE_API_URL || "http://127.0.0.1:8000"
+).replace(/\/+$/, "");
 
-const API_BASE_URL = "http://127.0.0.1:8000/api";
-
-const API_ORIGIN = "http://127.0.0.1:8000";
+export const API_BASE_URL = `${API_ORIGIN}/api`;
 
 // Convert relative API paths into absolute Django URLs.
-const buildApiUrl = (url) => {
+export const buildApiUrl = (url) => {
   if (/^https?:\/\//i.test(url)) {
     return url;
   }

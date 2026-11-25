@@ -6,6 +6,7 @@ from rest_framework_simplejwt.views import (
 )
 
 from .views import (
+    HealthCheckView,
     SignupView,
     ProjectListCreateView,
     ProjectDetailView,
@@ -16,8 +17,11 @@ from .views import (
     TeamMemberListCreateView,
     TeamMemberDetailView,
     UserListView,
+    GitHubAccountView,
     GitHubIntegrationView,
     GitHubIssueImportView,
+    NotificationMarkAllReadView,
+    NotificationUnreadCountView,
     NotificationViewSet,
     ActivityLogListView,
     DashboardStatsView,
@@ -25,6 +29,9 @@ from .views import (
 
 
 urlpatterns = [
+    # Health check
+    path("health/", HealthCheckView.as_view(), name="health-check"),
+
     # Authentication
     path("signup/", SignupView.as_view(), name="signup"),
     path("login/", TokenObtainPairView.as_view(), name="token_obtain_pair"),
@@ -79,8 +86,25 @@ urlpatterns = [
         TeamMemberDetailView.as_view(),
         name="team-member-detail",
     ),
+    # Alias routes for frontend compatibility
+    path(
+        "projects/<uuid:project_id>/members/",
+        TeamMemberListCreateView.as_view(),
+        name="project-member-list",
+    ),
+    path(
+        "projects/<uuid:project_id>/members/<uuid:pk>/",
+        TeamMemberDetailView.as_view(),
+        name="project-member-detail",
+    ),
+
 
     # GitHub integration
+    path(
+        "github/account/",
+        GitHubAccountView.as_view(),
+        name="github-account",
+    ),
     path(
         "projects/<uuid:project_id>/github/",
         GitHubIntegrationView.as_view(),
@@ -93,6 +117,16 @@ urlpatterns = [
     ),
 
     # Notifications
+    path(
+        "notifications/mark-all-read/",
+        NotificationMarkAllReadView.as_view(),
+        name="notification-mark-all-read",
+    ),
+    path(
+        "notifications/unread-count/",
+        NotificationUnreadCountView.as_view(),
+        name="notification-unread-count",
+    ),
     path(
         "notifications/",
         NotificationViewSet.as_view({

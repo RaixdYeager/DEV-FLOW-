@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { apiFetch } from "../api";
+import Navbar from "../components/Navbar";
 import "./KanbanBoard.css";
 
 const STATUS_COLUMNS = [
@@ -31,6 +32,7 @@ function KanbanBoard() {
 
   const [project, setProject] = useState(null);
   const [tasks, setTasks] = useState([]);
+  const [members, setMembers] = useState([]);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -50,6 +52,7 @@ function KanbanBoard() {
   const [searchQuery, setSearchQuery] = useState("");
   const [priorityFilter, setPriorityFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [assigneeFilter, setAssigneeFilter] = useState("all");
 
   // =========================
   // NEW TASK
@@ -60,6 +63,7 @@ function KanbanBoard() {
     description: "",
     priority: "medium",
     due_date: "",
+    assignee: "",
   });
 
   // =========================
@@ -68,13 +72,12 @@ function KanbanBoard() {
 
   const loadBoard = useCallback(async () => {
     try {
-      const projectResponse = await apiFetch(
-        `http://127.0.0.1:8000/api/accounts/projects/${id}/`
-      );
-
-      const tasksResponse = await apiFetch(
-        `http://127.0.0.1:8000/api/accounts/projects/${id}/tasks/`
-      );
+      const [projectResponse, tasksResponse, membersResponse] =
+        await Promise.all([
+          apiFetch(`/api/accounts/projects/${id}/`),
+          apiFetch(`/api/accounts/projects/${id}/tasks/`),
+          apiFetch(`/api/accounts/projects/${id}/team-members/`),
+        ]);
 
       if (!projectResponse.ok) {
         throw new Error("Unable to load project.");
@@ -88,6 +91,17 @@ function KanbanBoard() {
       const tasksData = await tasksResponse.json();
 
       setProject(projectData);
+
+      if (membersResponse.ok) {
+        const membersData = await membersResponse.json();
+        setMembers(
+          Array.isArray(membersData)
+            ? membersData
+            : Array.isArray(membersData.results)
+              ? membersData.results
+              : []
+        );
+      }
 
       let normalizedTasks = [];
 
@@ -123,6 +137,33 @@ function KanbanBoard() {
   // FILTERED TASKS
   // =========================
 
+  const assignableUsers = useMemo(() => {
+    const byId = new Map();
+    if (project?.owner) {
+      byId.set(String(project.owner), {
+        id: project.owner,
+        username: project.owner_username || `User ${project.owner}`,
+      });
+    }
+    members.forEach((member) => {
+      const uid =
+        typeof member.user === "object" && member.user !== null
+          ? member.user.id
+          : member.user;
+      if (uid !== undefined && uid !== null) {
+        byId.set(String(uid), {
+          id: uid,
+          username:
+            member.username ||
+            member.user?.username ||
+            member.email ||
+            `User ${uid}`,
+        });
+      }
+    });
+    return Array.from(byId.values());
+  }, [project, members]);
+
   const filteredTasks = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
 
@@ -140,10 +181,17 @@ function KanbanBoard() {
         statusFilter === "all" ||
         task.status === statusFilter;
 
+      const matchesAssignee =
+        assigneeFilter === "all" ||
+        (assigneeFilter === "unassigned"
+          ? !task.assignee
+          : String(task.assignee) === String(assigneeFilter));
+
       return (
         matchesSearch &&
         matchesPriority &&
-        matchesStatus
+        matchesStatus &&
+        matchesAssignee
       );
     });
   }, [
@@ -151,6 +199,7 @@ function KanbanBoard() {
     searchQuery,
     priorityFilter,
     statusFilter,
+    assigneeFilter,
   ]);
 
   // =========================
@@ -178,15 +227,26 @@ function KanbanBoard() {
     (task) => task.status === "done"
   ).length;
 
+  const timelineTasks = useMemo(() => {
+    const scheduled = filteredTasks
+      .filter((task) => Boolean(task.due_date))
+      .slice()
+      .sort((a, b) => String(a.due_date).localeCompare(String(b.due_date)));
+    const unscheduled = filteredTasks.filter((task) => !task.due_date);
+    return { scheduled, unscheduled };
+  }, [filteredTasks]);
+
   const hasActiveFilters =
     searchQuery.trim() !== "" ||
     priorityFilter !== "all" ||
-    statusFilter !== "all";
+    statusFilter !== "all" ||
+    assigneeFilter !== "all";
 
   function clearFilters() {
     setSearchQuery("");
     setPriorityFilter("all");
     setStatusFilter("all");
+    setAssigneeFilter("all");
   }
 
   // =========================
@@ -247,7 +307,7 @@ function KanbanBoard() {
       setError("");
 
       const response = await apiFetch(
-        `http://127.0.0.1:8000/api/accounts/projects/${id}/tasks/${taskId}/`,
+        `/api/accounts/projects/${id}/tasks/${taskId}/`,
         {
           method: "PATCH",
           body: JSON.stringify({
@@ -312,7 +372,7 @@ function KanbanBoard() {
       setError("");
 
       const response = await apiFetch(
-        `http://127.0.0.1:8000/api/accounts/projects/${id}/tasks/`,
+        `/api/accounts/projects/${id}/tasks/`,
         {
           method: "POST",
           body: JSON.stringify({
@@ -320,6 +380,7 @@ function KanbanBoard() {
             description: newTask.description.trim(),
             priority: newTask.priority,
             due_date: newTask.due_date || null,
+            assignee: newTask.assignee ? Number(newTask.assignee) : null,
             status: "todo",
           }),
         }
@@ -329,7 +390,9 @@ function KanbanBoard() {
 
       if (!response.ok) {
         throw new Error(
-          data.detail || "Unable to create task."
+          data.detail ||
+            data.assignee?.[0] ||
+            "Unable to create task."
         );
       }
 
@@ -343,6 +406,7 @@ function KanbanBoard() {
         description: "",
         priority: "medium",
         due_date: "",
+        assignee: "",
       });
 
       setShowTaskForm(false);
@@ -366,6 +430,10 @@ function KanbanBoard() {
   // =========================
 
   function getPriorityClass(priority) {
+    if (priority === "urgent") {
+      return "priority-urgent";
+    }
+
     if (priority === "high") {
       return "priority-high";
     }
@@ -531,6 +599,7 @@ function KanbanBoard() {
 
   return (
     <div className="kanban-page">
+      <Navbar />
       {/* =================================
           HEADER
       ================================= */}
@@ -645,8 +714,14 @@ function KanbanBoard() {
 
             <button
               type="button"
-              className="kanban-tab"
-              disabled
+              className={`kanban-tab ${
+                activeView === "timeline"
+                  ? "active"
+                  : ""
+              }`}
+              onClick={() =>
+                setActiveView("timeline")
+              }
             >
               Timeline
             </button>
@@ -694,6 +769,10 @@ function KanbanBoard() {
                 All priorities
               </option>
 
+              <option value="urgent">
+                Urgent
+              </option>
+
               <option value="high">
                 High
               </option>
@@ -705,6 +784,36 @@ function KanbanBoard() {
               <option value="low">
                 Low
               </option>
+            </select>
+          </div>
+
+          <div className="kanban-filter-group">
+            <label htmlFor="assignee-filter">
+              Assignee
+            </label>
+
+            <select
+              id="assignee-filter"
+              value={assigneeFilter}
+              onChange={(event) =>
+                setAssigneeFilter(
+                  event.target.value
+                )
+              }
+            >
+              <option value="all">
+                All assignees
+              </option>
+
+              <option value="unassigned">
+                Unassigned
+              </option>
+
+              {assignableUsers.map((user) => (
+                <option key={user.id} value={user.id}>
+                  {user.username}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -844,6 +953,35 @@ function KanbanBoard() {
                   <option value="high">
                     High
                   </option>
+
+                  <option value="urgent">
+                    Urgent
+                  </option>
+                </select>
+              </div>
+
+              <div className="kanban-form-group">
+                <label htmlFor="task-assignee">
+                  Assignee
+                </label>
+
+                <select
+                  id="task-assignee"
+                  name="assignee"
+                  value={newTask.assignee}
+                  onChange={
+                    handleTaskInputChange
+                  }
+                >
+                  <option value="">
+                    Unassigned
+                  </option>
+
+                  {assignableUsers.map((user) => (
+                    <option key={user.id} value={user.id}>
+                      {user.username}
+                    </option>
+                  ))}
                 </select>
               </div>
 
@@ -1061,6 +1199,14 @@ function KanbanBoard() {
                                         </p>
                                       )}
 
+                                      <div className="task-assignee-line">
+                                        <span>
+                                          {task.assignee_username
+                                            ? `@${task.assignee_username}`
+                                            : "Unassigned"}
+                                        </span>
+                                      </div>
+
                                       <div className="task-card-footer">
                                         <div className="task-card-deadline-wrapper">
                                           <span className="task-due-date">
@@ -1177,6 +1323,7 @@ function KanbanBoard() {
                   <span>Task</span>
                   <span>Status</span>
                   <span>Priority</span>
+                  <span>Assignee</span>
                   <span>Due Date</span>
                   <span>Action</span>
                 </div>
@@ -1245,6 +1392,10 @@ function KanbanBoard() {
                       </span>
 
                       <span className="kanban-list-date">
+                        {task.assignee_username || "Unassigned"}
+                      </span>
+
+                      <span className="kanban-list-date">
                         {task.due_date
                           ? formatDate(
                               task.due_date
@@ -1260,6 +1411,166 @@ function KanbanBoard() {
                       </Link>
                     </div>
                   )
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* =================================
+            TIMELINE VIEW
+        ================================= */}
+
+        {activeView === "timeline" && (
+          <section className="kanban-timeline-view">
+            {filteredTasks.length === 0 ? (
+              <div className="kanban-list-empty">
+                <h3>
+                  {hasActiveFilters
+                    ? "No matching tasks"
+                    : "No tasks yet"}
+                </h3>
+
+                <p>
+                  {hasActiveFilters
+                    ? "Try changing your search or filters."
+                    : "Create a task with a due date to see it on the timeline."}
+                </p>
+
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    onClick={clearFilters}
+                  >
+                    Clear filters
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="kanban-timeline-card">
+                <div className="kanban-timeline-section">
+                  <div className="kanban-timeline-heading">
+                    <h3>Scheduled Tasks ({timelineTasks.scheduled.length})</h3>
+                    <span>Ordered chronologically by due date</span>
+                  </div>
+
+                  {timelineTasks.scheduled.length === 0 ? (
+                    <p className="kanban-timeline-empty-note">
+                      No tasks with due dates match the current filters.
+                    </p>
+                  ) : (
+                    <div className="kanban-timeline-list">
+                      {timelineTasks.scheduled.map((task) => {
+                        const deadlineInfo = getDeadlineInfo(
+                          task.due_date,
+                          task.status
+                        );
+
+                        return (
+                          <article
+                            className="kanban-timeline-item"
+                            key={task.id}
+                          >
+                            <div className="kanban-timeline-date-col">
+                              <strong>{formatDate(task.due_date)}</strong>
+                              {deadlineInfo.type !== "none" && (
+                                <span
+                                  className={`task-deadline-status ${deadlineInfo.type}`}
+                                >
+                                  {deadlineInfo.label}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="kanban-timeline-dot" />
+
+                            <div className="kanban-timeline-body">
+                              <div className="kanban-timeline-top">
+                                <Link
+                                  to={`/projects/${id}/tasks/${task.id}`}
+                                  className="kanban-timeline-title"
+                                >
+                                  {task.title}
+                                </Link>
+
+                                <span
+                                  className={`task-priority ${getPriorityClass(
+                                    task.priority
+                                  )}`}
+                                >
+                                  {formatPriority(task.priority)}
+                                </span>
+                              </div>
+
+                              {task.description && (
+                                <p className="kanban-timeline-desc">
+                                  {task.description}
+                                </p>
+                              )}
+
+                              <div className="kanban-timeline-meta">
+                                <span>
+                                  Assignee:{" "}
+                                  <strong>
+                                    {task.assignee_username || "Unassigned"}
+                                  </strong>
+                                </span>
+
+                                <select
+                                  aria-label={`Status for ${task.title}`}
+                                  value={task.status}
+                                  onChange={(event) =>
+                                    updateTaskStatus(
+                                      task.id,
+                                      event.target.value
+                                    )
+                                  }
+                                >
+                                  <option value="todo">To Do</option>
+                                  <option value="in_progress">
+                                    In Progress
+                                  </option>
+                                  <option value="testing">Testing</option>
+                                  <option value="done">Done</option>
+                                </select>
+                              </div>
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {timelineTasks.unscheduled.length > 0 && (
+                  <div className="kanban-timeline-section kanban-timeline-unscheduled">
+                    <div className="kanban-timeline-heading">
+                      <h3>
+                        Unscheduled Tasks ({timelineTasks.unscheduled.length})
+                      </h3>
+                      <span>No due date set</span>
+                    </div>
+
+                    <div className="kanban-timeline-unscheduled-grid">
+                      {timelineTasks.unscheduled.map((task) => (
+                        <Link
+                          key={task.id}
+                          to={`/projects/${id}/tasks/${task.id}`}
+                          className="kanban-timeline-chip"
+                        >
+                          <span>{task.title}</span>
+                          <span
+                            className={`task-priority ${getPriorityClass(
+                              task.priority
+                            )}`}
+                          >
+                            {formatPriority(task.priority)}
+                          </span>
+                        </Link>
+                      ))}
+                    </div>
+                  </div>
                 )}
               </div>
             )}
