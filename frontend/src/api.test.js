@@ -6,7 +6,12 @@ import {
   resetWarmUpStateForTests,
   warmUpBackend,
 } from "./api.js";
-import { getUserIdFromToken, isTokenValid } from "./authUtils.js";
+import {
+  getUserIdFromToken,
+  isTokenValid,
+  isValidEmail,
+  isValidUsername,
+} from "./authUtils.js";
 
 function toBase64Url(obj) {
   return btoa(JSON.stringify(obj))
@@ -42,6 +47,20 @@ describe("authUtils", () => {
     assert.equal(isTokenValid("not.a.jwt"), false);
     assert.equal(getUserIdFromToken(validToken), 42);
     assert.equal(getUserIdFromToken("bad"), null);
+  });
+
+  it("validates strict email and username formats", () => {
+    assert.equal(isValidEmail("alice@gmail.com"), true);
+    assert.equal(isValidEmail("alice.dev+1@company.co.in"), true);
+    assert.equal(isValidEmail("alice@gmail"), false);
+    assert.equal(isValidEmail("alice@gmail."), false);
+    assert.equal(isValidEmail("alice@a.b"), false);
+    assert.equal(isValidEmail("bad email@gmail.com"), false);
+
+    assert.equal(isValidUsername("alex_dev"), true);
+    assert.equal(isValidUsername("Shri@135"), true);
+    assert.equal(isValidUsername("ab"), false);
+    assert.equal(isValidUsername("bad user"), false);
   });
 });
 

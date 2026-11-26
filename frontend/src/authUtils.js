@@ -29,3 +29,14 @@ export function getUserIdFromToken(token) {
   const payload = decodeTokenPayload(token);
   return payload?.user_id ?? null;
 }
+
+const USERNAME_REGEX = /^[A-Za-z0-9_@.+-]{3,150}$/;
+const STRICT_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+export function isValidUsername(username) {
+  return typeof username === "string" && USERNAME_REGEX.test(username.trim());
+}
+
+export function isValidEmail(email) {
+  return typeof email === "string" && STRICT_EMAIL_REGEX.test(email.trim());
+}

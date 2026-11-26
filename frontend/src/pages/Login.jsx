@@ -33,6 +33,13 @@ function Login() {
     if (loading) return;
 
     setError("");
+
+    const trimmedUsername = formData.username.trim();
+    if (!trimmedUsername || !formData.password) {
+      setError("Please enter both username and password.");
+      return;
+    }
+
     setLoading(true);
 
     try {
@@ -43,7 +50,10 @@ function Login() {
           headers: {
             "Content-Type": "application/json",
           },
-          body: JSON.stringify(formData),
+          body: JSON.stringify({
+            username: trimmedUsername,
+            password: formData.password,
+          }),
         }
       );
 
@@ -96,6 +106,7 @@ function Login() {
             className="auth-form"
             onSubmit={handleSubmit}
             autoComplete="on"
+            noValidate
           >
             <div className="form-group">
               <label htmlFor="username">Username</label>

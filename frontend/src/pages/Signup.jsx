@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { buildApiUrl, warmUpBackend } from "../api";
+import { isValidEmail, isValidUsername } from "../authUtils";
 
 function Signup() {
   const navigate = useNavigate();
@@ -42,6 +43,23 @@ function Signup() {
       return;
     }
 
+    if (!isValidUsername(formData.username)) {
+      setError(
+        "Username must be 3-150 characters with no spaces (letters, numbers, _ @ . + -)."
+      );
+      return;
+    }
+
+    if (!isValidEmail(formData.email)) {
+      setError("Please enter a valid email address (e.g. name@example.com).");
+      return;
+    }
+
+    if (formData.password.length < 8) {
+      setError("Password must be at least 8 characters long.");
+      return;
+    }
+
     if (formData.password !== formData.confirm_password) {
       setError("Passwords do not match.");
       return;
@@ -60,7 +78,7 @@ function Signup() {
           body: JSON.stringify({
             username: formData.username.trim(),
             name: formData.name.trim(),
-            email: formData.email.trim(),
+            email: formData.email.trim().toLowerCase(),
             password: formData.password,
           }),
         }
@@ -114,6 +132,7 @@ function Signup() {
             className="auth-form"
             onSubmit={handleSubmit}
             autoComplete="on"
+            noValidate
           >
             <div className="form-group">
               <label htmlFor="username">Username</label>

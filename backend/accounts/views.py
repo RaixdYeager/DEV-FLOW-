@@ -6,8 +6,11 @@ import requests
 from urllib.parse import urlparse
 
 from django.conf import settings
-from django.db import transaction
 from django.contrib.auth.models import User
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.validators import validate_email
+from django.db import transaction
 from django.db.models import Count, F, Q, QuerySet
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -138,6 +141,10 @@ def build_github_headers(token=""):
 # AUTHENTICATION
 # ============================================================
 
+USERNAME_REGEX = re.compile(r"^[A-Za-z0-9_@.+-]{3,150}$")
+STRICT_EMAIL_REGEX = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]{2,}$")
+
+
 class HealthCheckView(APIView):
     permission_classes = [permissions.AllowAny]
 
@@ -149,22 +156,28 @@ class SignupView(APIView):
     permission_classes = [permissions.AllowAny]
 
     def post(self, request):
-        username = (request.data.get("username") or "").strip()
-        email = (request.data.get("email") or "").strip()
+        raw_username = request.data.get("username")
+        raw_email = request.data.get("email")
         password = request.data.get("password")
-        name = (request.data.get("name") or request.data.get("first_name") or "").strip()
+        raw_name = request.data.get("name") or request.data.get("first_name") or ""
+
+        username = raw_username.strip() if isinstance(raw_username, str) else ""
+        email = raw_email.strip().lower() if isinstance(raw_email, str) else ""
+        name = raw_name.strip() if isinstance(raw_name, str) else ""
 
         if not username and email:
             # Fallback username from email prefix if username wasn't explicitly supplied
-            base_username = email.split("@")[0].replace(".", "_")
+            base_username = re.sub(r"[^A-Za-z0-9_@.+-]", "_", email.split("@")[0])[:140] or "user"
+            if len(base_username) < 3:
+                base_username = f"{base_username}_dev"
             candidate = base_username
             counter = 1
-            while User.objects.filter(username=candidate).exists():
+            while User.objects.filter(username__iexact=candidate).exists():
                 candidate = f"{base_username}{counter}"
                 counter += 1
             username = candidate
 
-        if not username or not email or not password:
+        if not username or not email or not isinstance(password, str) or not password:
             return Response(
                 {
                     "error": (
@@ -174,9 +187,58 @@ class SignupView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if User.objects.filter(username=username).exists():
+        if not USERNAME_REGEX.fullmatch(username):
             return Response(
-                {"error": "Username already exists"},
+                {
+                    "error": (
+                        "Username must be 3-150 characters and contain only "
+                        "letters, numbers, or _ @ . + - (no spaces)."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            validate_email(email)
+        except DjangoValidationError:
+            return Response(
+                {"error": "Enter a valid email address (e.g. name@example.com)."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not STRICT_EMAIL_REGEX.fullmatch(email):
+            return Response(
+                {"error": "Enter a valid email address with a domain (e.g. name@example.com)."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if User.objects.filter(username__iexact=username).exists():
+            return Response(
+                {"error": "Username already exists."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if User.objects.filter(email__iexact=email).exists():
+            return Response(
+                {"error": "An account with this email already exists."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        name_parts = name.split(" ", 1) if name else []
+        first_name = name_parts[0] if name_parts else ""
+        last_name = name_parts[1] if len(name_parts) > 1 else ""
+
+        temp_user = User(
+            username=username,
+            email=email,
+            first_name=first_name,
+            last_name=last_name,
+        )
+        try:
+            validate_password(password, user=temp_user)
+        except DjangoValidationError as exc:
+            return Response(
+                {"error": " ".join(exc.messages)},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -184,16 +246,10 @@ class SignupView(APIView):
             username=username,
             email=email,
             password=password,
+            first_name=first_name,
+            last_name=last_name,
         )
 
-        if name:
-            name_parts = name.split(" ", 1)
-            user.first_name = name_parts[0]
-            if len(name_parts) > 1:
-                user.last_name = name_parts[1]
-            user.save(update_fields=["first_name", "last_name"])
-
-        from .models import UserProfile
         UserProfile.objects.get_or_create(user=user)
 
         return Response(
