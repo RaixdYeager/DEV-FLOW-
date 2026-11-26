@@ -1106,3 +1106,107 @@ class PhaseNineDeploymentConfigTests(TestCase):
         self.assertIn('LPAD(TO_HEX("project_id"), 32, \'0\')::uuid', executed_sql)
         self.assertIn('FOREIGN KEY (project_id) REFERENCES accounts_project(id)', executed_sql)
 
+
+class AdminTablesPanelTests(TestCase):
+    def setUp(self):
+        self.regular = User.objects.create_user(
+            username="panel-user",
+            password="test-password",
+        )
+        self.staff = User.objects.create_user(
+            username="panel-admin",
+            email="admin@example.com",
+            password="test-password",
+            is_staff=True,
+            is_superuser=True,
+        )
+        UserProfile.objects.create(
+            user=self.regular,
+            github_username="octo-dev",
+            github_token="ghp_should_never_leak",
+        )
+        self.regular_client = APIClient()
+        self.regular_client.force_authenticate(user=self.regular)
+        self.staff_client = APIClient()
+        self.staff_client.force_authenticate(user=self.staff)
+
+        self.regular_client.post(
+            "/api/accounts/projects/",
+            {"name": "Inspectable Project"},
+            format="json",
+            HTTP_HOST="127.0.0.1:8000",
+        )
+
+    def test_admin_tables_api_requires_staff_and_hides_secrets(self):
+        anon_resp = APIClient().get(
+            "/api/accounts/admin/tables/",
+            HTTP_HOST="127.0.0.1:8000",
+        )
+        self.assertEqual(anon_resp.status_code, 401)
+
+        user_resp = self.regular_client.get(
+            "/api/accounts/admin/tables/",
+            HTTP_HOST="127.0.0.1:8000",
+        )
+        self.assertEqual(user_resp.status_code, 403)
+
+        admin_resp = self.staff_client.get(
+            "/api/accounts/admin/tables/",
+            HTTP_HOST="127.0.0.1:8000",
+        )
+        self.assertEqual(admin_resp.status_code, 200)
+        keys = [t["key"] for t in admin_resp.data["tables"]]
+        self.assertEqual(
+            keys,
+            [
+                "users",
+                "user_profiles",
+                "projects",
+                "team_members",
+                "tasks",
+                "comments",
+                "activity_logs",
+                "notifications",
+            ],
+        )
+        raw_json = str(admin_resp.data)
+        self.assertNotIn("ghp_should_never_leak", raw_json)
+        self.assertNotIn("pbkdf2_sha256", raw_json)
+
+        filtered = self.staff_client.get(
+            "/api/accounts/admin/tables/?table=projects&q=Inspectable",
+            HTTP_HOST="127.0.0.1:8000",
+        )
+        self.assertEqual(filtered.status_code, 200)
+        self.assertEqual(len(filtered.data["tables"]), 1)
+        self.assertEqual(filtered.data["tables"][0]["count"], 1)
+
+    def test_admin_tables_html_view_and_ensure_superuser_command(self):
+        from django.core.management import call_command
+
+        # Unauthenticated redirects to admin login
+        anon_html = self.client.get("/admin-tables/", HTTP_HOST="127.0.0.1:8000")
+        self.assertEqual(anon_html.status_code, 302)
+
+        # Staff user sees all tables rendered
+        self.client.force_login(self.staff)
+        staff_html = self.client.get("/admin-tables/", HTTP_HOST="127.0.0.1:8000")
+        self.assertEqual(staff_html.status_code, 200)
+        self.assertContains(staff_html, "Inspectable Project")
+        self.assertContains(staff_html, "DevFlow Database Inspector")
+
+        # ensure_superuser creates idempotently from env
+        with patch.dict(
+            "os.environ",
+            {
+                "DJANGO_SUPERUSER_USERNAME": "boot-admin",
+                "DJANGO_SUPERUSER_EMAIL": "boot@example.com",
+                "DJANGO_SUPERUSER_PASSWORD": "StrongPass123!",
+            },
+        ):
+            call_command("ensure_superuser")
+            call_command("ensure_superuser")
+        created = User.objects.get(username="boot-admin")
+        self.assertTrue(created.is_superuser)
+        self.assertTrue(created.is_staff)
+

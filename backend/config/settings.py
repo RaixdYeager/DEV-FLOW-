@@ -1,3 +1,4 @@
+import importlib.util
 import os
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
@@ -126,6 +127,11 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    *(
+        ["whitenoise.middleware.WhiteNoiseMiddleware"]
+        if importlib.util.find_spec("whitenoise") is not None
+        else []
+    ),
 
     "django.contrib.sessions.middleware.SessionMiddleware",
 
@@ -234,6 +240,16 @@ USE_TZ = True
 
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
+
+if importlib.util.find_spec("whitenoise") is not None:
+    STORAGES = {
+        "default": {
+            "BACKEND": "django.core.files.storage.FileSystemStorage",
+        },
+        "staticfiles": {
+            "BACKEND": "whitenoise.storage.CompressedStaticFilesStorage",
+        },
+    }
 
 
 # ============================================================

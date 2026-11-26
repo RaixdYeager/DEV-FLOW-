@@ -5,6 +5,7 @@ from rest_framework_simplejwt.views import (
     TokenRefreshView,
 )
 
+from .admin_views import AdminTablesApiView
 from .views import (
     HealthCheckView,
     SignupView,
@@ -31,6 +32,9 @@ from .views import (
 urlpatterns = [
     # Health check
     path("health/", HealthCheckView.as_view(), name="health-check"),
+
+    # Admin tables inspector
+    path("admin/tables/", AdminTablesApiView.as_view(), name="admin-tables"),
 
     # Authentication
     path("signup/", SignupView.as_view(), name="signup"),
