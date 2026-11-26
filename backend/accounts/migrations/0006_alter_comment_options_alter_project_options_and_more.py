@@ -6,6 +6,88 @@ from django.conf import settings
 from django.db import migrations, models
 
 
+def _convert_bigint_ids_to_uuid_on_postgres(apps, schema_editor):
+    """Convert bigint PKs/FKs on Project, Task, Comment to UUID on PostgreSQL."""
+    if schema_editor.connection.vendor != "postgresql":
+        return
+
+    with schema_editor.connection.cursor() as cursor:
+        # Drop FK constraints pointing to accounts_project or accounts_task first.
+        cursor.execute(
+            """
+            SELECT c.relname, con.conname
+            FROM pg_constraint con
+            JOIN pg_class c ON c.oid = con.conrelid
+            WHERE con.contype = 'f'
+              AND con.confrelid IN (
+                  'accounts_project'::regclass,
+                  'accounts_task'::regclass
+              );
+            """
+        )
+        for table_name, constraint_name in cursor.fetchall():
+            quoted_table = schema_editor.quote_name(table_name)
+            quoted_con = schema_editor.quote_name(constraint_name)
+            cursor.execute(
+                f"ALTER TABLE {quoted_table} DROP CONSTRAINT IF EXISTS {quoted_con};"
+            )
+
+        for table in ("accounts_project", "accounts_task", "accounts_comment"):
+            quoted = schema_editor.quote_name(table)
+            cursor.execute(
+                f"ALTER TABLE {quoted} ALTER COLUMN id DROP IDENTITY IF EXISTS;"
+            )
+            cursor.execute(
+                f"ALTER TABLE {quoted} ALTER COLUMN id DROP DEFAULT;"
+            )
+            cursor.execute(
+                f"ALTER TABLE {quoted} ALTER COLUMN id TYPE uuid "
+                f"USING LPAD(TO_HEX(id), 32, '0')::uuid;"
+            )
+
+        for table, column in (
+            ("accounts_task", "project_id"),
+            ("accounts_comment", "task_id"),
+        ):
+            quoted_table = schema_editor.quote_name(table)
+            quoted_col = schema_editor.quote_name(column)
+            cursor.execute(
+                f"ALTER TABLE {quoted_table} ALTER COLUMN {quoted_col} TYPE uuid "
+                f"USING LPAD(TO_HEX({quoted_col}), 32, '0')::uuid;"
+            )
+
+        cursor.execute(
+            """
+            ALTER TABLE accounts_task
+                ADD CONSTRAINT accounts_task_project_id_fk_accounts_project_id
+                FOREIGN KEY (project_id) REFERENCES accounts_project(id)
+                DEFERRABLE INITIALLY DEFERRED;
+            """
+        )
+        cursor.execute(
+            """
+            ALTER TABLE accounts_comment
+                ADD CONSTRAINT accounts_comment_task_id_fk_accounts_task_id
+                FOREIGN KEY (task_id) REFERENCES accounts_task(id)
+                DEFERRABLE INITIALLY DEFERRED;
+            """
+        )
+
+
+class SkipPostgresAlterField(migrations.AlterField):
+    """AlterField that skips DB DDL on PostgreSQL (handled by RunPython above)."""
+
+    def database_forwards(self, app_label, schema_editor, from_state, to_state):
+        if schema_editor.connection.vendor == "postgresql":
+            return
+        super().database_forwards(app_label, schema_editor, from_state, to_state)
+
+    def database_backwards(self, app_label, schema_editor, from_state, to_state):
+        if schema_editor.connection.vendor == "postgresql":
+            return
+        super().database_backwards(app_label, schema_editor, from_state, to_state)
+
+
 class Migration(migrations.Migration):
 
     dependencies = [
@@ -46,7 +128,11 @@ class Migration(migrations.Migration):
             name='bio',
             field=models.TextField(blank=True, default=''),
         ),
-        migrations.AlterField(
+        migrations.RunPython(
+            _convert_bigint_ids_to_uuid_on_postgres,
+            migrations.RunPython.noop,
+        ),
+        SkipPostgresAlterField(
             model_name='comment',
             name='id',
             field=models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False),
@@ -61,7 +147,7 @@ class Migration(migrations.Migration):
             name='description',
             field=models.TextField(blank=True, default=''),
         ),
-        migrations.AlterField(
+        SkipPostgresAlterField(
             model_name='project',
             name='id',
             field=models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False),
@@ -81,7 +167,7 @@ class Migration(migrations.Migration):
             name='description',
             field=models.TextField(blank=True, default=''),
         ),
-        migrations.AlterField(
+        SkipPostgresAlterField(
             model_name='task',
             name='id',
             field=models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False),

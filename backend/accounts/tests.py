@@ -1080,3 +1080,29 @@ class PhaseNineDeploymentConfigTests(TestCase):
         self.assertEqual(pg_cfg["PORT"], "5433")
         self.assertEqual(pg_cfg["OPTIONS"], {"sslmode": "require"})
 
+    def test_migration_0006_postgres_uuid_conversion_sql(self):
+        import importlib
+        from unittest.mock import MagicMock
+
+        mig0006 = importlib.import_module(
+            "accounts.migrations.0006_alter_comment_options_alter_project_options_and_more"
+        )
+        cursor = MagicMock()
+        cursor.fetchall.return_value = [
+            ("accounts_task", "accounts_task_project_id_fk"),
+            ("accounts_comment", "accounts_comment_task_id_fk"),
+        ]
+        schema_editor = MagicMock()
+        schema_editor.connection.vendor = "postgresql"
+        schema_editor.connection.cursor.return_value.__enter__.return_value = cursor
+        schema_editor.quote_name.side_effect = lambda n: f'"{n}"'
+
+        mig0006._convert_bigint_ids_to_uuid_on_postgres(None, schema_editor)
+
+        executed_sql = "\n".join(call.args[0] for call in cursor.execute.call_args_list)
+        self.assertIn('DROP CONSTRAINT IF EXISTS "accounts_task_project_id_fk"', executed_sql)
+        self.assertIn('DROP IDENTITY IF EXISTS', executed_sql)
+        self.assertIn('LPAD(TO_HEX(id), 32, \'0\')::uuid', executed_sql)
+        self.assertIn('LPAD(TO_HEX("project_id"), 32, \'0\')::uuid', executed_sql)
+        self.assertIn('FOREIGN KEY (project_id) REFERENCES accounts_project(id)', executed_sql)
+
