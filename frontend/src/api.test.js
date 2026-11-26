@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
-import { apiFetch, buildApiUrl } from "./api.js";
+import {
+  apiFetch,
+  buildApiUrl,
+  resetWarmUpStateForTests,
+  warmUpBackend,
+} from "./api.js";
 import { getUserIdFromToken, isTokenValid } from "./authUtils.js";
 
 function toBase64Url(obj) {
@@ -117,5 +122,22 @@ describe("apiFetch and buildApiUrl", () => {
     assert.equal(localStorage.getItem("access_token"), null);
     assert.equal(localStorage.getItem("refresh_token"), null);
     assert.equal(window.location.href, "/login");
+  });
+
+  it("pings /api/accounts/health/ on warmUpBackend and deduplicates within 60s", async () => {
+    resetWarmUpStateForTests();
+    let pingCount = 0;
+    globalThis.fetch = async (url) => {
+      pingCount += 1;
+      assert.equal(url, "http://127.0.0.1:8000/api/accounts/health/");
+      return { status: 200, ok: true };
+    };
+
+    await warmUpBackend(100_000);
+    await warmUpBackend(110_000);
+    assert.equal(pingCount, 1);
+
+    await warmUpBackend(200_000);
+    assert.equal(pingCount, 2);
   });
 });

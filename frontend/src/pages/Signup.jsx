@@ -1,10 +1,14 @@
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { buildApiUrl } from "../api";
+import { buildApiUrl, warmUpBackend } from "../api";
 
 function Signup() {
   const navigate = useNavigate();
+
+  useEffect(() => {
+    warmUpBackend();
+  }, []);
 
   const [formData, setFormData] = useState({
     username: "",

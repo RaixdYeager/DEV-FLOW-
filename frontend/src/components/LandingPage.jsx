@@ -1,6 +1,12 @@
+import { useEffect } from "react";
 import { Link } from "react-router-dom";
+import { warmUpBackend } from "../api";
 
 function LandingPage() {
+  useEffect(() => {
+    warmUpBackend();
+  }, []);
+
   return (
     <div className="app">
       {/* =========================

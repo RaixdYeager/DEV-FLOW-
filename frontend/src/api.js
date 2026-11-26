@@ -13,6 +13,34 @@ export const buildApiUrl = (url) => {
   return `${API_ORIGIN}${url.startsWith("/") ? url : `/${url}`}`;
 };
 
+let lastWarmupAt = 0;
+let inflightWarmup = null;
+
+export const warmUpBackend = (nowMs = Date.now()) => {
+  if (inflightWarmup) {
+    return inflightWarmup;
+  }
+  if (nowMs - lastWarmupAt < 60_000) {
+    return Promise.resolve(null);
+  }
+
+  lastWarmupAt = nowMs;
+  inflightWarmup = fetch(buildApiUrl("/api/accounts/health/"), {
+    method: "GET",
+  })
+    .catch(() => null)
+    .finally(() => {
+      inflightWarmup = null;
+    });
+
+  return inflightWarmup;
+};
+
+export const resetWarmUpStateForTests = () => {
+  lastWarmupAt = 0;
+  inflightWarmup = null;
+};
+
 export const apiFetch = async (url, options = {}) => {
   let accessToken = localStorage.getItem("access_token");
 

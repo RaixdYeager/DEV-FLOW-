@@ -1056,12 +1056,10 @@ class PhaseEightAuthAndEdgeCaseTests(TestCase):
 class PhaseNineDeploymentConfigTests(TestCase):
     def test_health_check_endpoint_allows_anonymous_access(self):
         client = APIClient()
-        resp = client.get(
-            "/api/accounts/health/",
-            HTTP_HOST="127.0.0.1:8000",
-        )
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.data, {"status": "ok"})
+        for url in ("/", "/api/accounts/health/"):
+            resp = client.get(url, HTTP_HOST="127.0.0.1:8000")
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.data, {"status": "ok"})
 
     def test_parse_database_url_supports_postgresql_and_sqlite_fallback(self):
         from config.settings import parse_database_url
