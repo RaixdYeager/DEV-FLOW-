@@ -61,93 +61,6 @@ class AuthenticationAndSignupTests(TestCase):
         )
         self.assertEqual(response.status_code, 400)
 
-    def test_signup_rejects_invalid_emails_and_duplicates_and_weak_passwords(self):
-        client = APIClient()
-        for bad_email in (
-            "notanemail",
-            "user@gmail",
-            "user@gmail.",
-            "user@localhost",
-            "bad email@example.com",
-        ):
-            resp = client.post(
-                "/api/accounts/signup/",
-                {
-                    "username": "validuser1",
-                    "email": bad_email,
-                    "password": "strong-password-123",
-                },
-                format="json",
-                HTTP_HOST="127.0.0.1:8000",
-            )
-            self.assertEqual(resp.status_code, 400, f"Expected 400 for {bad_email}")
-
-        # Weak password rejected
-        weak_pw = client.post(
-            "/api/accounts/signup/",
-            {
-                "username": "validuser1",
-                "email": "valid1@example.com",
-                "password": "123",
-            },
-            format="json",
-            HTTP_HOST="127.0.0.1:8000",
-        )
-        self.assertEqual(weak_pw.status_code, 400)
-
-        # Bad username with spaces rejected
-        bad_user = client.post(
-            "/api/accounts/signup/",
-            {
-                "username": "bad user",
-                "email": "valid1@example.com",
-                "password": "strong-password-123",
-            },
-            format="json",
-            HTTP_HOST="127.0.0.1:8000",
-        )
-        self.assertEqual(bad_user.status_code, 400)
-
-        # Valid signup normalizes email to lowercase
-        ok_resp = client.post(
-            "/api/accounts/signup/",
-            {
-                "username": "ValidDev",
-                "email": "Valid.Dev@Example.COM",
-                "password": "strong-password-123",
-            },
-            format="json",
-            HTTP_HOST="127.0.0.1:8000",
-        )
-        self.assertEqual(ok_resp.status_code, 201)
-        self.assertEqual(ok_resp.data["user"]["email"], "valid.dev@example.com")
-
-        # Case-insensitive duplicate username rejected
-        dup_user = client.post(
-            "/api/accounts/signup/",
-            {
-                "username": "validdev",
-                "email": "other@example.com",
-                "password": "strong-password-123",
-            },
-            format="json",
-            HTTP_HOST="127.0.0.1:8000",
-        )
-        self.assertEqual(dup_user.status_code, 400)
-
-        # Case-insensitive duplicate email rejected
-        dup_email = client.post(
-            "/api/accounts/signup/",
-            {
-                "username": "anotherdev",
-                "email": "VALID.DEV@example.com",
-                "password": "strong-password-123",
-            },
-            format="json",
-            HTTP_HOST="127.0.0.1:8000",
-        )
-        self.assertEqual(dup_email.status_code, 400)
-
 
 class TeamMemberAndPermissionsTests(TestCase):
     def setUp(self):
@@ -1294,4 +1207,102 @@ class AdminTablesPanelTests(TestCase):
         created = User.objects.get(username="boot-admin")
         self.assertTrue(created.is_superuser)
         self.assertTrue(created.is_staff)
+
+
+class AuthValidationHardeningTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+
+    def test_signup_rejects_invalid_emails_without_proper_tld(self):
+        invalid_emails = [
+            "bivek@gmail",
+            "user@localhost",
+            "user@domain.",
+            "user@.com",
+            "user@domain..com",
+            "user@example.c",
+            "not-an-email",
+        ]
+        for idx, bad_email in enumerate(invalid_emails):
+            resp = self.client.post(
+                "/api/accounts/signup/",
+                {
+                    "username": f"validuser{idx}",
+                    "email": bad_email,
+                    "password": "strong-password-123",
+                },
+                format="json",
+                HTTP_HOST="127.0.0.1:8000",
+            )
+            self.assertEqual(resp.status_code, 400, f"Should reject {bad_email}")
+
+    def test_signup_rejects_weak_password_bad_username_and_duplicate_email(self):
+        # Weak password rejected
+        weak = self.client.post(
+            "/api/accounts/signup/",
+            {
+                "username": "gooduser1",
+                "email": "good1@example.com",
+                "password": "123",
+            },
+            format="json",
+            HTTP_HOST="127.0.0.1:8000",
+        )
+        self.assertEqual(weak.status_code, 400)
+
+        # Short or spaced username rejected
+        spaced = self.client.post(
+            "/api/accounts/signup/",
+            {
+                "username": "bad user",
+                "email": "good1@example.com",
+                "password": "strong-password-123",
+            },
+            format="json",
+            HTTP_HOST="127.0.0.1:8000",
+        )
+        self.assertEqual(spaced.status_code, 400)
+
+        # Valid signup normalizes email to lowercase
+        ok = self.client.post(
+            "/api/accounts/signup/",
+            {
+                "username": "CaseUser",
+                "email": "Case.User@Example.COM",
+                "password": "strong-password-123",
+            },
+            format="json",
+            HTTP_HOST="127.0.0.1:8000",
+        )
+        self.assertEqual(ok.status_code, 201)
+        self.assertEqual(
+            User.objects.get(username="CaseUser").email,
+            "case.user@example.com",
+        )
+
+        # Duplicate email (case-insensitive) rejected
+        dup_email = self.client.post(
+            "/api/accounts/signup/",
+            {
+                "username": "anotheruser",
+                "email": "case.user@example.com",
+                "password": "strong-password-123",
+            },
+            format="json",
+            HTTP_HOST="127.0.0.1:8000",
+        )
+        self.assertEqual(dup_email.status_code, 400)
+
+        # Duplicate username (case-insensitive) rejected
+        dup_user = self.client.post(
+            "/api/accounts/signup/",
+            {
+                "username": "caseuser",
+                "email": "other@example.com",
+                "password": "strong-password-123",
+            },
+            format="json",
+            HTTP_HOST="127.0.0.1:8000",
+        )
+        self.assertEqual(dup_user.status_code, 400)
 

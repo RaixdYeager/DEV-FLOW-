@@ -6,11 +6,11 @@ import requests
 from urllib.parse import urlparse
 
 from django.conf import settings
-from django.contrib.auth.models import User
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import validate_email
 from django.db import transaction
+from django.contrib.auth.models import User
 from django.db.models import Count, F, Q, QuerySet
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -141,8 +141,20 @@ def build_github_headers(token=""):
 # AUTHENTICATION
 # ============================================================
 
-USERNAME_REGEX = re.compile(r"^[A-Za-z0-9_@.+-]{3,150}$")
-STRICT_EMAIL_REGEX = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]{2,}$")
+_STRICT_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s.]+\.[^@\s]+$")
+
+
+def validate_strict_email(email: str) -> None:
+    """Validate email format and require a multi-label domain with >=2-char TLD."""
+    validate_email(email)
+    if not _STRICT_EMAIL_RE.fullmatch(email):
+        raise DjangoValidationError("Enter a valid email address.")
+    domain = email.split("@", 1)[1]
+    if ".." in domain or domain.endswith("."):
+        raise DjangoValidationError("Enter a valid email address.")
+    tld = domain.rsplit(".", 1)[-1]
+    if len(tld) < 2 or not tld.isalpha():
+        raise DjangoValidationError("Enter a valid email domain (e.g. .com).")
 
 
 class HealthCheckView(APIView):
@@ -156,20 +168,14 @@ class SignupView(APIView):
     permission_classes = [permissions.AllowAny]
 
     def post(self, request):
-        raw_username = request.data.get("username")
-        raw_email = request.data.get("email")
+        username = (request.data.get("username") or "").strip()
+        email = (request.data.get("email") or "").strip().lower()
         password = request.data.get("password")
-        raw_name = request.data.get("name") or request.data.get("first_name") or ""
-
-        username = raw_username.strip() if isinstance(raw_username, str) else ""
-        email = raw_email.strip().lower() if isinstance(raw_email, str) else ""
-        name = raw_name.strip() if isinstance(raw_name, str) else ""
+        name = (request.data.get("name") or request.data.get("first_name") or "").strip()
 
         if not username and email:
             # Fallback username from email prefix if username wasn't explicitly supplied
-            base_username = re.sub(r"[^A-Za-z0-9_@.+-]", "_", email.split("@")[0])[:140] or "user"
-            if len(base_username) < 3:
-                base_username = f"{base_username}_dev"
+            base_username = email.split("@")[0].replace(".", "_")
             candidate = base_username
             counter = 1
             while User.objects.filter(username__iexact=candidate).exists():
@@ -177,7 +183,7 @@ class SignupView(APIView):
                 counter += 1
             username = candidate
 
-        if not username or not email or not isinstance(password, str) or not password:
+        if not username or not email or not password:
             return Response(
                 {
                     "error": (
@@ -187,34 +193,31 @@ class SignupView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if not USERNAME_REGEX.fullmatch(username):
+        if len(username) < 3 or re.search(r"\s", username):
             return Response(
                 {
                     "error": (
-                        "Username must be 3-150 characters and contain only "
-                        "letters, numbers, or _ @ . + - (no spaces)."
+                        "Username must be at least 3 characters with no spaces."
                     )
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
         try:
-            validate_email(email)
+            validate_strict_email(email)
         except DjangoValidationError:
             return Response(
-                {"error": "Enter a valid email address (e.g. name@example.com)."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        if not STRICT_EMAIL_REGEX.fullmatch(email):
-            return Response(
-                {"error": "Enter a valid email address with a domain (e.g. name@example.com)."},
+                {
+                    "error": (
+                        "Enter a valid email address (e.g. you@example.com)."
+                    )
+                },
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
         if User.objects.filter(username__iexact=username).exists():
             return Response(
-                {"error": "Username already exists."},
+                {"error": "Username already exists"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -224,18 +227,11 @@ class SignupView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        name_parts = name.split(" ", 1) if name else []
-        first_name = name_parts[0] if name_parts else ""
-        last_name = name_parts[1] if len(name_parts) > 1 else ""
-
-        temp_user = User(
-            username=username,
-            email=email,
-            first_name=first_name,
-            last_name=last_name,
-        )
         try:
-            validate_password(password, user=temp_user)
+            validate_password(
+                password,
+                user=User(username=username, email=email),
+            )
         except DjangoValidationError as exc:
             return Response(
                 {"error": " ".join(exc.messages)},
@@ -246,10 +242,16 @@ class SignupView(APIView):
             username=username,
             email=email,
             password=password,
-            first_name=first_name,
-            last_name=last_name,
         )
 
+        if name:
+            name_parts = name.split(" ", 1)
+            user.first_name = name_parts[0]
+            if len(name_parts) > 1:
+                user.last_name = name_parts[1]
+            user.save(update_fields=["first_name", "last_name"])
+
+        from .models import UserProfile
         UserProfile.objects.get_or_create(user=user)
 
         return Response(

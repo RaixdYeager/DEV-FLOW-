@@ -10,7 +10,7 @@ import {
   getUserIdFromToken,
   isTokenValid,
   isValidEmail,
-  isValidUsername,
+  validateSignupForm,
 } from "./authUtils.js";
 
 function toBase64Url(obj) {
@@ -49,18 +49,42 @@ describe("authUtils", () => {
     assert.equal(getUserIdFromToken("bad"), null);
   });
 
-  it("validates strict email and username formats", () => {
-    assert.equal(isValidEmail("alice@gmail.com"), true);
-    assert.equal(isValidEmail("alice.dev+1@company.co.in"), true);
-    assert.equal(isValidEmail("alice@gmail"), false);
-    assert.equal(isValidEmail("alice@gmail."), false);
-    assert.equal(isValidEmail("alice@a.b"), false);
-    assert.equal(isValidEmail("bad email@gmail.com"), false);
+  it("enforces strict email format with domain TLD and signup form rules", () => {
+    assert.equal(isValidEmail("bivek@example.com"), true);
+    assert.equal(isValidEmail("bivek.dev@mail.co.in"), true);
+    assert.equal(isValidEmail("bivek@gmail"), false);
+    assert.equal(isValidEmail("bivek@gmail."), false);
+    assert.equal(isValidEmail("bivek@.com"), false);
+    assert.equal(isValidEmail("bivek@gmail..com"), false);
+    assert.equal(isValidEmail("bivek@a.c"), false);
 
-    assert.equal(isValidUsername("alex_dev"), true);
-    assert.equal(isValidUsername("Shri@135"), true);
-    assert.equal(isValidUsername("ab"), false);
-    assert.equal(isValidUsername("bad user"), false);
+    assert.notEqual(
+      validateSignupForm({
+        username: "ab",
+        email: "a@b.com",
+        password: "strong-password",
+        confirm_password: "strong-password",
+      }),
+      ""
+    );
+    assert.notEqual(
+      validateSignupForm({
+        username: "validdev",
+        email: "bivek@gmail",
+        password: "strong-password",
+        confirm_password: "strong-password",
+      }),
+      ""
+    );
+    assert.equal(
+      validateSignupForm({
+        username: "validdev",
+        email: "bivek@gmail.com",
+        password: "strong-password",
+        confirm_password: "strong-password",
+      }),
+      ""
+    );
   });
 });
 

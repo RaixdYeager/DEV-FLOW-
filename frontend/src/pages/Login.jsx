@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { buildApiUrl, warmUpBackend } from "../api";
+import PasswordInput from "../components/PasswordInput";
 
 function Login() {
   const navigate = useNavigate();
@@ -106,7 +107,6 @@ function Login() {
             className="auth-form"
             onSubmit={handleSubmit}
             autoComplete="on"
-            noValidate
           >
             <div className="form-group">
               <label htmlFor="username">Username</label>
@@ -124,10 +124,9 @@ function Login() {
 
             <div className="form-group">
               <label htmlFor="password">Password</label>
-              <input
+              <PasswordInput
                 id="password"
                 name="password"
-                type="password"
                 placeholder="Your password"
                 value={formData.password}
                 onChange={handleChange}

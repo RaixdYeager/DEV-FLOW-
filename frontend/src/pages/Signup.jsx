@@ -2,7 +2,8 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { buildApiUrl, warmUpBackend } from "../api";
-import { isValidEmail, isValidUsername } from "../authUtils";
+import { validateSignupForm } from "../authUtils";
+import PasswordInput from "../components/PasswordInput";
 
 function Signup() {
   const navigate = useNavigate();
@@ -38,30 +39,9 @@ function Signup() {
 
     setError("");
 
-    if (!formData.username.trim()) {
-      setError("Please choose a username.");
-      return;
-    }
-
-    if (!isValidUsername(formData.username)) {
-      setError(
-        "Username must be 3-150 characters with no spaces (letters, numbers, _ @ . + -)."
-      );
-      return;
-    }
-
-    if (!isValidEmail(formData.email)) {
-      setError("Please enter a valid email address (e.g. name@example.com).");
-      return;
-    }
-
-    if (formData.password.length < 8) {
-      setError("Password must be at least 8 characters long.");
-      return;
-    }
-
-    if (formData.password !== formData.confirm_password) {
-      setError("Passwords do not match.");
+    const validationError = validateSignupForm(formData);
+    if (validationError) {
+      setError(validationError);
       return;
     }
 
@@ -78,7 +58,7 @@ function Signup() {
           body: JSON.stringify({
             username: formData.username.trim(),
             name: formData.name.trim(),
-            email: formData.email.trim().toLowerCase(),
+            email: formData.email.trim(),
             password: formData.password,
           }),
         }
@@ -132,7 +112,6 @@ function Signup() {
             className="auth-form"
             onSubmit={handleSubmit}
             autoComplete="on"
-            noValidate
           >
             <div className="form-group">
               <label htmlFor="username">Username</label>
@@ -171,20 +150,22 @@ function Signup() {
                 value={formData.email}
                 onChange={handleChange}
                 autoComplete="email"
+                pattern="^[^\s@]+@[^\s@.]+\.[^\s@]{2,}$"
+                title="Enter a valid email address (e.g. you@example.com)"
                 required
               />
             </div>
 
             <div className="form-group">
               <label htmlFor="password">Password</label>
-              <input
+              <PasswordInput
                 id="password"
                 name="password"
-                type="password"
-                placeholder="Create a password"
+                placeholder="Create a password (min. 8 characters)"
                 value={formData.password}
                 onChange={handleChange}
                 autoComplete="new-password"
+                minLength={8}
                 required
               />
             </div>
@@ -193,14 +174,14 @@ function Signup() {
               <label htmlFor="confirm_password">
                 Confirm password
               </label>
-              <input
+              <PasswordInput
                 id="confirm_password"
                 name="confirm_password"
-                type="password"
                 placeholder="Confirm your password"
                 value={formData.confirm_password}
                 onChange={handleChange}
                 autoComplete="new-password"
+                minLength={8}
                 required
               />
             </div>

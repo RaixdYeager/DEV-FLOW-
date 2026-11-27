@@ -30,13 +30,39 @@ export function getUserIdFromToken(token) {
   return payload?.user_id ?? null;
 }
 
-const USERNAME_REGEX = /^[A-Za-z0-9_@.+-]{3,150}$/;
-const STRICT_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-
-export function isValidUsername(username) {
-  return typeof username === "string" && USERNAME_REGEX.test(username.trim());
-}
+const STRICT_EMAIL_REGEX = /^[^\s@]+@[^\s@.]+\.[^\s@]{2,}$/;
 
 export function isValidEmail(email) {
-  return typeof email === "string" && STRICT_EMAIL_REGEX.test(email.trim());
+  if (typeof email !== "string") return false;
+  const trimmed = email.trim();
+  if (!STRICT_EMAIL_REGEX.test(trimmed)) return false;
+  const domain = trimmed.split("@")[1] || "";
+  if (domain.includes("..") || domain.endsWith(".")) return false;
+  const tld = domain.split(".").pop() || "";
+  return /^[a-zA-Z]{2,}$/.test(tld);
+}
+
+export function validateSignupForm(formData) {
+  const username = (formData.username || "").trim();
+  const email = (formData.email || "").trim();
+  const password = formData.password || "";
+  const confirmPassword = formData.confirm_password || "";
+
+  if (!username) {
+    return "Please choose a username.";
+  }
+  if (username.length < 3 || /\s/.test(username)) {
+    return "Username must be at least 3 characters with no spaces.";
+  }
+  if (!isValidEmail(email)) {
+    return "Please enter a valid email address (e.g. you@example.com).";
+  }
+  if (password.length < 8) {
+    return "Password must be at least 8 characters long.";
+  }
+  if (password !== confirmPassword) {
+    return "Passwords do not match.";
+  }
+
+  return "";
 }
